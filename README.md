@@ -36,7 +36,7 @@ so it needs that Application API or newer; promote the Application API before th
 
 | CrowdyJS | Needs the Application API (ck-api) |
 | --- | --- |
-| 18.42.0 | v2.95.0 or later: `managedPlayers.settings` selects `fleetSessionsOpen`, and `fleetSessions.list`, `voxels.count`, `voxels.delete`, and `voxels.deleteUntilComplete` are new. An organization admin's `fleetSessions.close` and a refresh sent again after a lost answer rely on v2.95.0 too. Every other call needs what 18.41.0 needs |
+| 18.42.0 | v2.95.0 or later: `managedPlayers.settings` selects `fleetSessionsOpen`, and `fleetSessions.list`, `voxels.count`, `voxels.delete`, and `voxels.deleteUntilComplete` are new. An organization admin's `fleetSessions.close` and a refresh sent again after a lost answer rely on v2.95.0 too. Every other call needs what 18.41.0 needs. The client uses the address a refresh answers, a rule made for v2.95.1 and later (see [Token refresh during gameplay](#token-refresh-during-gameplay)) |
 | 18.41.0 | v2.90.0 or later: every call that answers an app token selects `userId` (`portal.mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, `signInWithMinecraft`), and `managedPlayers.deleteMany` is new. Through 18.40.1 those token calls needed v2.85.0. `managedPlayers.settings` selects the fleet limits of v2.89.0, and `exec.orgComputeCeiling` reads v2.88.0's. A fleet session's not-present reports need realtime servers v0.51.0 |
 | 18.40.1 | as 18.40.0 |
 | 18.40.0 | as 18.39.0; `client.fleetSessions` and `exec.connectAsServer` need v2.89.0 or later (see [Game servers: fleet sessions](#game-servers-fleet-sessions)) |
@@ -374,6 +374,32 @@ the token it still holds, up to twice, 0.5 and 2 seconds apart.
 - **Signing out with either token ends both.**
 - **An Application API before v2.95.0 ends the old token at once.** There a refresh sent
   again after a lost answer is refused.
+- **Every send of one refresh goes to one address:** the endpoint the first send went to,
+  whatever moved the client meanwhile.
+
+**The client uses the address a refresh answers (18.42.0, Application API v2.95.1).** A
+refresh is answered with the address of the API instance that answered it, for as long as
+that instance stays in service. So `applicationApiUrl` in a refresh answer differs from the
+endpoint in use in two cases only: the instance is about to be removed, or the client
+called through the shared origin. An instance that is about to be removed keeps answering
+for longer than a token's lifetime, so a client that refreshes on time is told where to go
+before the instance is gone.
+
+- **Requests move first.** When the answer names another address, the client's next
+  request goes there, and the realtime connection opens there the next time it opens
+  (`applicationApiWsUrl`).
+- **A refresh closes nothing.** While a realtime connection is open or opening, requests
+  and the connection both stay where they are. An instance that is leaving tells that
+  connection, and the client then moves both together, as before.
+- **`refreshGameplayToken()` on the binary relay follows the answer.** It closes the relay
+  before the refresh and opens it after, so the relay opens at the answered address.
+- **An address the client could not reach in the last five minutes is not followed,** and
+  neither is one outside the estate the client is on (another site than the endpoint in
+  use).
+- **`followRefreshAddress: false`** in the client's configuration keeps the client on the
+  endpoint you gave it. Use it in a page whose content policy names only the shared origin.
+- **Against an Application API before v2.95.1** a refresh answer names another instance in
+  service most of the time. Following it is harmless: each such address serves the app.
 
 `game.portal.refresh()` remains available for clients with no active UDP
 lifecycle to preserve. A **native (direct-UDP) client** should pass the server it
@@ -498,6 +524,7 @@ is refused `FORBIDDEN`.
 | `client.udp` | UDP proxy subscriptions + spatial mutations (`sendActorUpdate`, `sendVoxelUpdate`, `sendAudioPacket`, `sendVideoPacket` / `sendVideoFrame`, `sendTextPacket`, `sendClientEvent`, `sendSingleActorMessage`, `sendChannelMessage`, `sendRangedChannelMessage`). |
 | `client.realtime` | Connection status, manual `connect()` / `disconnect()`, `onStatus()` listener, and `receiveStats()`: what the client received and dropped. |
 | `client.refreshGameplayToken()` | Safely rotates an active game client's app token (see [Token refresh](#token-refresh-during-gameplay)). |
+| `client.rediscoverEndpoint()` | Asks the shared origin where the client's app is served and moves there, with what you could not reach (18.42.0). The client does this by itself when its requests or its realtime connection get no answer. `client.activeAppId()` is the app it asks about. See [Surviving the loss of an instance](#surviving-the-loss-of-an-instance-direct-connect). |
 | `client.world(appId)` | Higher-level helpers for browser games (`actor.join`, `actor.sendState`, `actor.sendText`, `actor.sendToActor`). |
 | `client.kit(appId)` | Game Kit: typed clients for the ck-exec starter hubs (world, matchmaking, sessions, NPCs and pets) on one shared connection, their topology, realtime conventions, and parties, guilds and chat (`kit.social`) — see [Game Kit](#game-kit). |
 | `createWorldSession(client, appId, config)` | World Stores: opt-in, SDK-managed game state from the `@crowdedkingdoms/crowdyjs/stores` subpath — see [World Stores](#world-stores). |
@@ -778,13 +805,46 @@ through that logger, including an explicit warning when it cannot move. With non
 wired, a client that failed to re-discover and one that never tried look
 identical.
 
-**Re-discovery starts from the realtime connection.** The client asks for another
-instance after its realtime connection fails three times in a row
-(`realtime.rediscoverAfterFailures`). A client that only makes requests, with no
-`udp.subscribe`, has no such count and stays on its `httpUrl`. When that instance stops
-answering, its requests fail with `CrowdyNetworkError` or `CrowdyTimeoutError` until you
-move it: call `client.graphql.setEndpoint(...)` with the shared origin's GraphQL URL (the
-`discoveryUrl` followed by `/graphql`).
+**Requests re-discover too (18.42.0).** The client counts the requests in a row that got no
+answer: a network failure, a timeout, or a gateway's 502, 503, or 504 with no GraphQL
+errors. Any answer starts the count again, whatever it says, and a request you aborted
+counts for nothing. At `realtime.rediscoverAfterFailures` (3 by default, the number the
+realtime connection uses for its own failed connections) the client asks the shared origin
+where its app is served, and moves there: its requests, and its realtime connection with
+them. So a client that only makes requests, with no `udp.subscribe`, leaves an instance
+that has gone.
+
+- **The request that failed is not sent again.** A mutation that timed out may have been
+  applied. Your next request goes to the new address.
+- **The client knows its app** from its realtime subscription, from an app token it stored
+  (`portal.exchangeCode`, `refresh`, `adoptAppToken`, `exchangeManagedPlayerAssertion`,
+  `signInWithMinecraft`), or from `appId` in its configuration. `client.activeAppId()`
+  returns it. A client that knows no app logs one warning and stays where it is: give a
+  client you handed a minted token with `setToken` its `appId`.
+- **The client remembers the addresses it could not reach:** eight at most, five minutes
+  each. When the shared origin's answer names one of them, the client moves to the shared
+  origin itself (`discoveryUrl`), which has just answered. Requests then go through the
+  shared origin until something moves the client again.
+- **The shared origin's answer is followed only inside the estate the client is on.** An
+  answer that names another site than the endpoint in use is logged and not followed. A
+  `realtime.rediscover` callback of your own is your word, and is followed as it is.
+- **`realtime.rediscoverAfterFailures: 0`** switches the requests' count off. A client with
+  no `discoveryUrl` and no `rediscover` callback never re-discovers, as before.
+- **The question waits 10 seconds at most** (or the client's `timeout` when that is
+  shorter). The request that reached the count waits for it before it fails.
+
+**You can say what you could not reach, and learn what happened.**
+
+```ts
+const result = await game.rediscoverEndpoint({ unreachable: ['https://ck-api-3.example.com'] });
+// { moved, endpoint, onSharedOrigin, nowhereElse }
+```
+
+`rediscoverEndpoint` treats the address in use as one you could not reach. `moved` says the
+client is on another endpoint now, `endpoint` is the GraphQL endpoint in use, `onSharedOrigin`
+says that endpoint is the shared origin, and `nowhereElse` says the client asked and had
+nowhere to go. It never throws. A bare `GraphQLClient` gets the same signal from
+`setUnreachableHandler(afterFailures, handler)`.
 
 ## Spatial sends
 
