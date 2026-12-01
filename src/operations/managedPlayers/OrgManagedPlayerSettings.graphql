@@ -9,6 +9,7 @@ query OrgManagedPlayerSettings($orgId: BigInt!) {
     maxSessionTtlSeconds
     fleetSessionsEnabled
     maxFleetSessions
+    fleetSessionsOpen
     maxFleetPlayers
     termsVersion
     termsUrl

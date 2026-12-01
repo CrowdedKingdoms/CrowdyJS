@@ -105,45 +105,10 @@ export interface BinaryRelayCallbacks {
   }): void;
 }
 
-/**
- * Would honouring `candidate` keep us on the same site as `current`?
- *
- * The directive arrives over an authenticated TLS socket, so the server saying
- * it is the server we already trust. This guards the next step instead: a
- * redirect must never be able to move a client onto an origin outside the
- * estate it is already talking to — otherwise one compromised instance could
- * walk an entire fleet's clients somewhere else, which is a much worse outcome
- * than an unbalanced fleet.
- *
- * Compares the last two labels, so `ck-api-or-4.prod.crowdedkingdoms.com` and
- * `ck.prod.crowdedkingdoms.com` match, and `evil.example.com` does not.
- *
- * TWO LABELS IS COARSER THAN IT LOOKS, AND IT GOT MORE VISIBLE RATHER THAN WORSE.
- * Every tier now sits under one brand root, so "the last two labels" is
- * `crowdedkingdoms.com` for all of them and a redirect could in principle move a prod
- * client onto a dev host. That was equally true before the 2026-08 root migration --
- * the tiers shared a single root then too -- so this is a long-standing property the
- * rename exposed, not one it introduced. It still does the job it was written for:
- * stopping a compromised instance walking clients to an unrelated domain. Narrowing
- * it to the tier is a deliberate change with its own blast radius (it would refuse
- * legitimate cross-datacenter redirects if a tier ever spans roots) and belongs in
- * its own reviewed diff, not in a rename.
- */
-export function isSameEstate(current: string, candidate: string): boolean {
-  const host = (raw: string): string | null => {
-    try {
-      return new URL(raw).hostname.toLowerCase();
-    } catch {
-      return null;
-    }
-  };
-  const a = host(current);
-  const b = host(candidate);
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const site = (h: string) => h.split('.').slice(-2).join('.');
-  return site(a) === site(b) && site(a).includes('.');
-}
+// The estate rule lives in ./estate.ts with the rest of what decides whether a
+// server-named address may be followed. Re-exported here, where it was first.
+export { isSameEstate } from './estate.js';
+import { whyNotFollow } from './estate.js';
 
 export interface BinaryRelayConfig {
   /** Absolute ws(s) URL of the relay endpoint (e.g. `wss://host/realtime`). */
@@ -756,9 +721,12 @@ export class BinaryRelayTransport {
       this.logger.warn?.('Ignoring a reconnect directive with no target');
       return;
     }
-    if (!isSameEstate(this.url, wsUrl)) {
+    // Both addresses: the WebSocket one moves this relay, and the HTTP one moves the
+    // client's requests with it.
+    const why = whyNotFollow(this.url, wsUrl) ?? whyNotFollow(this.url, httpUrl);
+    if (why) {
       this.logger.warn?.(
-        `Ignoring a reconnect directive pointing outside this estate: ${wsUrl}`,
+        `Ignoring a reconnect directive: ${why} (${wsUrl})`,
       );
       return;
     }

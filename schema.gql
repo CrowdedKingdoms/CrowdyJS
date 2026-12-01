@@ -1964,6 +1964,10 @@ type OrgManagedPlayerSettings {
   Whether the signed-in user may accept the addendum for this organization: an admin of it, by the organization's own grant (a super admin's or an operator's access does not count).
   """
   viewerMayAcceptTerms: Boolean!
+  """
+  Fleet sessions the organization holds now, over all its apps: what maxFleetSessions is counted against. A session a killed game server left open counts until it expires or is closed (fleetSessions lists them).
+  """
+  fleetSessionsOpen: Int!
 }
 
 """
@@ -2420,6 +2424,38 @@ type RollbackVoxelEventResult {
   Human-readable explanation when a voxel is skipped or an action is taken, or null.
   """
   reason: String
+}
+
+"""How many of an app's recorded voxel edits match a selection."""
+type VoxelUpdateCount {
+  """
+  Recorded edits that match (BigInt as a decimal string): one for each voxel position that holds an edit.
+  """
+  edits: BigInt!
+  """Chunks that hold at least one of those edits."""
+  chunks: Int!
+}
+
+"""
+What a deleteVoxelUpdates call removed, or in a dry run what it would remove.
+"""
+type DeleteVoxelUpdatesResult {
+  """
+  True when nothing was removed: the numbers are what the same call with dryRun false would remove.
+  """
+  dryRun: Boolean!
+  """
+  Edits removed by this call (BigInt as a decimal string), or in a dry run the edits that match.
+  """
+  edits: BigInt!
+  """
+  Chunks this call removed an edit from, or in a dry run the chunks that hold a matching edit.
+  """
+  chunks: Int!
+  """
+  False when the call stopped with matching edits still left: one call removes for a bounded time, so a large selection takes several. Call again with the same input until it is true. Always true in a dry run.
+  """
+  complete: Boolean!
 }
 
 """An edge in a VoxelUpdateHistoryEvent connection."""
@@ -3034,6 +3070,34 @@ type FleetSession {
   The realtime server to connect the session to (ip4 and clientPort), in the datacenter that holds the app. The token is authorized there and nowhere else.
   """
   server: ServerStatus!
+}
+
+"""
+One of an organization's open fleet sessions, as fleetSessions lists it: which session, in which app, which org token opened it and when it was last kept. It carries no token: the session's token is given once, to the game server that opened it.
+"""
+type FleetSessionInfo {
+  """
+  The session's id (BigInt as a decimal string): what closeFleetSession names it by.
+  """
+  gameTokenId: BigInt!
+  """The app the session is in (BigInt as a decimal string)."""
+  appId: BigInt!
+  """
+  The org token that opened the session (its id, BigInt as a decimal string; never the token). Revoking that token ends every session it opened.
+  """
+  orgTokenId: BigInt!
+  """How many players the session may carry at once."""
+  maxPlayers: Int!
+  """When the session was opened."""
+  openedAt: DateTime!
+  """
+  When the session was last kept: when it was opened, or its last refreshFleetSession. A running game server refreshes its session before it expires (the SDKs do so once half of the 24 hours have passed), so a session whose refreshedAt is older than the refresh interval of your servers belongs to a server that has gone.
+  """
+  refreshedAt: DateTime!
+  """
+  When the session ends unless it is refreshed first: 24 hours after refreshedAt.
+  """
+  expiresAt: DateTime!
 }
 
 """
@@ -3892,21 +3956,25 @@ type PlayerTrialPoolSettings {
 }
 
 """
-The free-tier card requirement on this tier: from requiredFrom, an organization's apps run only while the organization has a saved card (saving one charges nothing) or an exemption, whatever its wallet holds; otherwise they are paused with runtimeDenialReason payment_method_required. An organization created before requiredFrom is asked existingOrganizationGraceDays later. Organizations only; player wallets are not asked.
+The free-tier card requirement on this tier. Once it has started (requiredFrom), an organization's apps run only while the organization has a saved card (saving one charges nothing) or an exemption, whatever its wallet holds; otherwise they are paused with runtimeDenialReason payment_method_required. Every organization runs without a card for newOrganizationGraceDays from its creation, and one created before requiredFrom for existingOrganizationGraceDays from requiredFrom if that is later. Organizations only; player wallets are not asked.
 """
 type FreeTierCardRequirement {
   """
-  The instant the requirement applies from, for an organization created from then on. Null while it is off on this tier.
+  The instant the requirement starts on this tier. Null while it is off. An organization's own date is orgCardRequirement.requiredFrom.
   """
   requiredFrom: DateTime
   """
-  Whether the requirement applies now to an organization created from requiredFrom on.
+  Whether the requirement has started on this tier. An organization is asked from its own date, which is later.
   """
   requiredNow: Boolean!
   """
   How many days after requiredFrom the requirement applies to an organization created before it.
   """
   existingOrganizationGraceDays: Int!
+  """
+  How many days after its creation any organization runs without a saved card (30: a card is needed from its 31st day).
+  """
+  newOrganizationGraceDays: Int!
 }
 
 """
@@ -3914,7 +3982,7 @@ Where one organization stands against the free-tier card requirement. met is wha
 """
 type OrgCardRequirement {
   """
-  The instant the requirement applies to this organization: the tier's start, or the start plus existingOrganizationGraceDays for an organization created before it. Null while it is off.
+  The instant the requirement applies to this organization: its creation plus newOrganizationGraceDays, or, for an organization created before the tier's start, the start plus existingOrganizationGraceDays if that is later. Null while it is off.
   """
   requiredFrom: DateTime
   """Whether the requirement applies to this organization now."""
@@ -8510,6 +8578,19 @@ type Query {
     orgId: BigInt!
   ): [OrgSigningKey!]!
   """
+  The organization's open fleet sessions: each with its id, its app, the org token that opened it, when it was opened and last refreshed, and when it expires. Oldest first within an app. For a game server fleet that wants to see, and end, the sessions its stopped servers left: a server that is killed does not close its session, which then counts toward maxFleetSessions until it expires. A session whose refreshedAt is older than your servers' refresh interval belongs to a server that has gone; end it with closeFleetSession. An org token with fleet:session (its own organization; its app list, if it has one, limits what it sees), or an admin of the organization with manage_players, or a Crowded Kingdoms operator. No answer carries a session's token.
+  """
+  fleetSessions(
+    """
+    The organization (BigInt as a decimal string). With an org token, the token's own.
+    """
+    orgId: BigInt!
+    """
+    Only the sessions in this app, one of the organization's (BigInt as a decimal string). Left out: every app of the organization.
+    """
+    appId: BigInt
+  ): [FleetSessionInfo!]!
+  """
   Guest log lines from an app's ck-exec instances (`ctx.log`), newest first, kept for 24 hours. Requires the org 'view_compute_diagnostics' permission.
   """
   execLogs(
@@ -8818,6 +8899,10 @@ type Query {
     after: String
   ): VoxelUpdateHistoryConnection!
   """
+  Counts an app's recorded voxel edits (the voxel_updates log, one for each voxel position that holds an edit) and the chunks that hold them: every edit of the app, or those in a box of chunks, those made in a time window, or both. For seeing how much a world's edit log holds before reading it or removing from it. Requires manage_apps on the app: call it with an app token of an account that holds it.
+  """
+  voxelUpdateCount(input: VoxelUpdateSelectionInput!): VoxelUpdateCount! @requiresPermission(scope: "app", permission: "manage_apps", scopeArg: "input.appId")
+  """
   The caller's teams in an app, with their roles and effective team permissions. Use this to discover which teams the current user belongs to and what they may do in each.
   """
   myTeams(
@@ -9104,7 +9189,7 @@ type Query {
   """
   playerTrialPool: PlayerTrialPoolSettings!
   """
-  PUBLIC: no authentication required. Whether this tier asks an organization for a saved card before its apps run, from when, and how much later for an organization created before then. Read-only.
+  PUBLIC: no authentication required. Whether this tier asks an organization for a saved card before its apps run, from when, how long a new organization runs without one, and how much later an organization created before the start is asked. Read-only.
   """
   freeTierCardRequirement: FreeTierCardRequirement!
   """
@@ -9932,9 +10017,29 @@ input ListVoxelUpdatesByDistanceInput {
   """
   skip: Int
   """
-  Optional inclusive lower time bound; only edits with createdAt >= this timestamp are returned.
+  Optional inclusive lower time bound; only edits with createdAt >= this timestamp are returned. For a reader that keeps a region current: pass the newest createdAt it has read, LESS A FEW SECONDS. An edit's createdAt is the time it was taken, and it becomes readable a moment later, so a read from exactly the newest time can miss an edit taken just before it and stored just after. Reading the overlap again returns edits the reader already holds, which is harmless. What `since` reports: a new edit, an edit written again, and a reverted edit (rollbackVoxelUpdates stamps the revert with its own time). What it cannot report, because the edit is no longer there to return: edits a whole-chunk write replaced (the chunk's own time moves; read getChunksByDistance with its since) and edits deleteVoxelUpdates removed (read the region again after a delete).
   """
   since: DateTime
+}
+
+"""
+Which of an app's recorded voxel edits (the voxel_updates log) to count: every edit of the app, or only those in a box of chunks (lowChunk and highChunk), those made in a time window (from, to), or both together.
+"""
+input VoxelUpdateSelectionInput {
+  """Id of the app whose recorded edits these are (decimal string)."""
+  appId: BigInt!
+  """
+  One corner of a box of chunks, with highChunk. Corners are normalized per axis and both are inclusive. Unlike a read, the box may be any size. Leave both out for every chunk.
+  """
+  lowChunk: ChunkCoordinatesInput
+  """The opposite corner of the box, with lowChunk."""
+  highChunk: ChunkCoordinatesInput
+  """
+  Only edits whose createdAt is at or after this time. An edit carries the time of its last write: a position edited twice has the later time, and a reverted edit (rollbackVoxelUpdates) the time of the rollback.
+  """
+  from: DateTime
+  """Only edits whose createdAt is at or before this time."""
+  to: DateTime
 }
 
 input CheckoutFilterInput {
@@ -10725,7 +10830,7 @@ type Mutation {
   """
   exchangePortalCode(input: ExchangePortalCodeInput!): AppTokenResponse!
   """
-  Rotate the calling app token for a fresh one (same app, extended TTL) and revoke the old. Call before the current token expires to keep playing without signing in again. Allowed for app-scoped tokens; re-checks entitlement. NATIVE CLIENTS: pass `currentServer` (the ip4 + clientPort serverWithLeastClients gave you) and the new token is authorized on that same Buddy -- read `authorizedServer` on the response: when it is set, keep your UDP session and just switch tokens; when it is null, call serverWithLeastClients for a fresh placement. `authorizedServer` is null when the node is gone, draining, Full, on the wrong shard -- or when it is NearCapacity / running hot and a Ready sibling has room: a refresh is the cheapest moment to rebalance a resident, so expect to be moved occasionally under load. Without `currentServer` the new token is not known to any Buddy until you call serverWithLeastClients.
+  Rotate the calling app token for a fresh one (same app, extended TTL). Call before the current token expires to keep playing without signing in again. Allowed for app-scoped tokens; re-checks entitlement. The old token stays valid for about a minute more, or until its own expiry if that is sooner, and it ends when the new one signs out. IF THE ANSWER NEVER ARRIVES (a timeout, a connection that dropped), call again with the token you still hold: within that minute the answer is the same new token, not another one. After it the old token is refused and the player signs in again. WHERE TO SEND CALLS AFTERWARDS: applicationApiUrl in the answer. A refresh is answered with the address of the server that answered it while that server stays in service, so the address differs from the one in use only when that server is about to be removed (or the call came through the shared origin): use the address each refresh answers. NATIVE CLIENTS: pass `currentServer` (the ip4 + clientPort serverWithLeastClients gave you) and the new token is authorized on that same Buddy -- read `authorizedServer` on the response: when it is set, keep your UDP session and just switch tokens; when it is null, call serverWithLeastClients for a fresh placement. `authorizedServer` is null when the node is gone, draining, Full, on the wrong shard -- or when it is NearCapacity / running hot and a Ready sibling has room: a refresh is the cheapest moment to rebalance a resident, so expect to be moved occasionally under load. Without `currentServer` the new token is not known to any Buddy until you call serverWithLeastClients.
   """
   refreshAppToken(
     """
@@ -10840,7 +10945,7 @@ type Mutation {
   """
   refreshFleetSession(input: RefreshFleetSessionInput!): FleetSession!
   """
-  ORG TOKEN ONLY. End a fleet session now, when its game server stops: the realtime servers release the players it carries (their actors leave, as when a player's own session ends) and its place counts toward the organization's maxFleetSessions no longer. True when a session was ended; false when there was none by that id (already closed, or opened with another org token). A session that is neither closed nor refreshed ends by itself at expiresAt. The org token that opened the session, with scope fleet:session; to end the sessions another org token opened, revoke that token.
+  End a fleet session now, when its game server stops: the realtime servers release the players it carries (their actors leave, as when a player's own session ends) and its place counts toward the organization's maxFleetSessions no longer. True when a session was ended; false when there was none by that id. A session that is neither closed nor refreshed ends by itself at expiresAt. Two callers. A GAME SERVER, with the org token that opened the session (scope fleet:session): it ends its own session, and false for one another org token opened. AN ADMIN of the organization, with a session holding manage_players (or a Crowded Kingdoms operator): any session of the organization in that app, whichever org token opened it, which is how a session a killed server left behind is ended (find it with fleetSessions). Revoking an org token still ends everything that token opened.
   """
   closeFleetSession(input: CloseFleetSessionInput!): Boolean!
   """
@@ -11212,6 +11317,10 @@ type Mutation {
   Reverts every voxel edit made by `userId` in `appId` between `from` and `to`, returning one RollbackVoxelEventResult per affected voxel (`applied` tells you whether each was actually changed). DEFAULTS to dryRun=true, which only PREVIEWS the planned reversions without writing; pass dryRun=false to actually apply them (DESTRUCTIVE — mutates world state). A reverted voxel’s edit-log row takes the earlier edit’s type, state and author and the ROLLBACK’s time as its createdAt, so a client reading edits `since` its last sync sees the revert. When the app’s wilderness is closed (`wildernessOpen` false), an applied rollback that would write any chunk of closed, unclaimed wilderness is refused (403) before it writes anything; a dry run is not. Requires a valid bearer token AND the `manage_apps` permission on the org that owns `appId` (super admins bypass).
   """
   rollbackVoxelUpdates(input: RollbackVoxelUpdatesInput!): [RollbackVoxelEventResult!]! @requiresPermission(scope: "app", permission: "manage_apps", scopeArg: "input.appId")
+  """
+  Removes an app's recorded voxel edits (the voxel_updates log), whoever made them: every edit of the app (everything: true), those in a box of chunks (lowChunk and highChunk), those made in a time window (from, to), or a box and a window together. DEFAULTS to a dry run (dryRun: true) that counts what would be removed; pass dryRun: false to remove them (DESTRUCTIVE: they cannot be brought back, and a later rollbackVoxelUpdates does not restore them). One call removes for a bounded time: when `complete` is false, call again with the same input until it is true. Where an edit is removed the chunk reads as it did before the edit: its stored grid if it has one, otherwise whatever the game generates there. Stored chunk grids are not touched, and the edit history (voxelUpdateHistory) keeps every edit and records each removal. A read of listVoxelUpdatesByDistance with `since` does not report a removal (a removed edit is simply no longer returned), so a game server reads its ground again afterwards. The chunks are announced to the app's hubs as any voxel change is, unless one call removed edits from more than 2,048 chunks. Requires manage_apps on the app: call it with an app token of an account that holds it.
+  """
+  deleteVoxelUpdates(input: DeleteVoxelUpdatesInput!): DeleteVoxelUpdatesResult! @requiresPermission(scope: "app", permission: "manage_apps", scopeArg: "input.appId")
   """
   Set who may create teams in an app and the default membership policy for new teams. Requires app-admin ('manage_apps'). Affects future team creation only, not existing teams.
   """
@@ -11756,7 +11865,7 @@ type Mutation {
   """
   setPlayerTrialPool(input: SetPlayerTrialPoolInput!): PlayerTrialPoolSettings! @requiresPermission(scope: "operator", permission: "is_operator")
   """
-  Operator only. Sets when the free-tier card requirement applies on this tier (or switches it off) and the grace for organizations created before then, and records each change in billing_rate_changes (scope SHARED, metric free_tier_card). The usage gate applies it within about a minute.
+  Operator only. Sets when the free-tier card requirement starts on this tier (or switches it off), the grace for organizations created before then and the grace every organization has from its creation, and records each change in billing_rate_changes (scope SHARED, metric free_tier_card). The usage gate applies it within about a minute.
   """
   setFreeTierCardRequirement(input: SetFreeTierCardRequirementInput!): FreeTierCardRequirement! @requiresPermission(scope: "operator", permission: "is_operator")
   """
@@ -13611,6 +13720,34 @@ input RollbackVoxelUpdatesInput {
   idempotencyKey: String
 }
 
+"""
+Which of an app's recorded voxel edits to remove. Give a box of chunks (lowChunk and highChunk), a time window (from, to), both, or everything: true for every edit of the app. A dry run by default.
+"""
+input DeleteVoxelUpdatesInput {
+  """Id of the app whose recorded edits these are (decimal string)."""
+  appId: BigInt!
+  """
+  One corner of a box of chunks, with highChunk. Corners are normalized per axis and both are inclusive. Unlike a read, the box may be any size. Leave both out for every chunk.
+  """
+  lowChunk: ChunkCoordinatesInput
+  """The opposite corner of the box, with lowChunk."""
+  highChunk: ChunkCoordinatesInput
+  """
+  Only edits whose createdAt is at or after this time. An edit carries the time of its last write: a position edited twice has the later time, and a reverted edit (rollbackVoxelUpdates) the time of the rollback.
+  """
+  from: DateTime
+  """Only edits whose createdAt is at or before this time."""
+  to: DateTime
+  """
+  Set true to remove EVERY recorded edit of the app. Required when neither a box nor a time window is given, so that leaving the selection out by mistake removes nothing; refused together with a box or a window.
+  """
+  everything: Boolean
+  """
+  When true (the DEFAULT), only counts what would be removed and removes nothing; set false to remove the edits (DESTRUCTIVE: they cannot be brought back).
+  """
+  dryRun: Boolean! = true
+}
+
 """Set the per-app team creation/membership policy (app-admin only)."""
 input SetTeamPolicyInput {
   """The app (tenant) whose team policy to set."""
@@ -14011,7 +14148,7 @@ input SetPlayerTrialPoolInput {
 }
 
 """
-A change to the free-tier card requirement: its start, off, or the grace for organizations created before the start.
+A change to the free-tier card requirement: its start, off, the grace for organizations created before the start, or the grace every organization has from its creation.
 """
 input SetFreeTierCardRequirementInput {
   """The instant the requirement applies from. Not with off: true."""
@@ -14022,6 +14159,10 @@ input SetFreeTierCardRequirementInput {
   Days after requiredFrom that the requirement applies to an organization created before it, 0 to 365. Omit to leave unchanged (30 by default).
   """
   existingOrganizationGraceDays: Int
+  """
+  Days after its creation that any organization runs without a saved card, 0 to 365. Omit to leave unchanged (30 by default).
+  """
+  newOrganizationGraceDays: Int
   """Why, for the audit (billing_rate_changes)."""
   reason: String!
 }

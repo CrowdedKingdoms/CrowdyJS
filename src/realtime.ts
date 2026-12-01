@@ -19,6 +19,7 @@ import {
   type SpeakerLists,
   type SpeakerListsChange,
 } from './binary-relay.js';
+import { whyNotFollow } from './estate.js';
 import { MAX_MEDIA_SPEAKERS, type RelaySignContext } from './binary-wire.js';
 import { CROWDY_DEFAULT_WS_ORIGIN } from './default-origin.js';
 import type { ChannelAudioNotification, GenericSpatialNotification } from './types.js';
@@ -441,6 +442,8 @@ export class RealtimeClient {
   private connectFailures = 0;
   /** Guards against several failing attempts all re-resolving at once. */
   private rediscovering: Promise<void> | null = null;
+  /** A `WRONG_DATACENTER` move that was not followed has been logged. */
+  private warnedMoveNotFollowed = false;
   private readonly retryInitialDelayMs: number;
   private readonly retryMaxDelayMs: number;
   private readonly waitTimeoutMs: number;
@@ -1313,6 +1316,21 @@ export class RealtimeClient {
       errors as readonly { extensions?: Record<string, unknown> }[],
     );
     if (!move) return false;
+    // The one rule for an address a server names (`whyNotFollow`): this move takes the
+    // websocket and, through `onEndpointMove`, the requests, with the token on both. An
+    // address that fails it is not followed, and the refusal is reported as it is.
+    const why =
+      whyNotFollow(this.wsUrl, move.applicationApiUrl) ??
+      (move.applicationApiWsUrl ? whyNotFollow(this.wsUrl, move.applicationApiWsUrl) : null);
+    if (why) {
+      if (!this.warnedMoveNotFollowed) {
+        this.warnedMoveNotFollowed = true;
+        this.logger.warn?.(
+          `A WRONG_DATACENTER refusal named an address the realtime connection did not follow: ${why}. Staying on ${this.wsUrl}.`,
+        );
+      }
+      return false;
+    }
     const before = this.wsUrl;
     this.moveToDatacenter({
       httpUrl: move.applicationApiUrl,
@@ -1326,16 +1344,63 @@ export class RealtimeClient {
     httpUrl: string;
     wsUrl?: string | null;
     datacenter?: string;
+    /** Why, for the log, when the move is not a datacenter's. */
+    reason?: string;
+    /**
+     * Reopen a live GraphQL subscription at the new address now. For a move the client
+     * makes because its requests got no answer: the socket may still be open on the
+     * instance it leaves, and the UDP proxy session its sends use is on the instance the
+     * requests go to.
+     */
+    reopen?: boolean;
   }): void {
     const wsUrl = target.wsUrl || httpToWebsocketUrl(target.httpUrl);
     if (!wsUrl) return;
+    const before = this.wsUrl;
     this.moveToDirectedEndpoint({
       httpUrl: target.httpUrl,
       wsUrl,
-      reason: target.datacenter
-        ? `app is served from '${target.datacenter}'`
-        : 'app is served from another datacenter',
+      reason:
+        target.reason ??
+        (target.datacenter
+          ? `app is served from '${target.datacenter}'`
+          : 'app is served from another datacenter'),
     });
+    if (target.reopen && this.wsUrl !== before) this.restartGraphqlSubscription();
+  }
+
+  /** The app the realtime session is subscribed for, or `null` before the first subscribe. */
+  appId(): string | null {
+    return this.subscribedAppId;
+  }
+
+  /**
+   * Use `wsUrl` for whatever this client opens next, without closing anything. For the
+   * address a token refresh answers: requests and the realtime connection move together, so
+   * this answers `false`, and changes nothing, while a realtime connection is wanted (open,
+   * opening or reconnecting). The caller then leaves its requests where they are too: a
+   * live connection is moved by the instance's own word that it is draining, which brings
+   * the requests along.
+   *
+   * @returns Whether the address was taken.
+   */
+  followEndpoint(wsUrl: string): boolean {
+    if (this.desired) return false;
+    if (!wsUrl || wsUrl === this.wsUrl) return true;
+    this.wsUrl = wsUrl;
+    this.binaryRelayUrl = deriveBinaryRelayUrl(wsUrl);
+    this.connectFailures = 0;
+    this.sessionEpochValue += 1;
+    // A relay that was closed holds the address it was built with: the next open builds one.
+    if (this.binaryRelay) {
+      try {
+        this.binaryRelay.disconnect();
+      } catch {
+        // Already closed.
+      }
+      this.binaryRelay = null;
+    }
+    return true;
   }
 
   /**

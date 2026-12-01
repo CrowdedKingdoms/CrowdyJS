@@ -33,6 +33,10 @@ class FakeWebSocket {
 }
 
 const settle = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Wait until `ready()` holds, two seconds at most: a frame is signed before it is sent, and a busy machine takes longer than `settle`. */
+async function until(ready) {
+  for (let waited = 0; waited < 2_000 && !ready(); waited += 5) await settle(5);
+}
 const A = 'a'.repeat(32);
 const B = 'b'.repeat(32);
 
@@ -88,15 +92,15 @@ test('a changed kind goes at once; the other kind is kept', async (t) => {
   assert.deepEqual(speakerFrames(ws), [], 'no list, nothing sent');
 
   realtime.setSpeakers({ voice: [A, B] });
-  await settle();
+  await until(() => speakerFrames(ws).length >= 1);
   assert.deepEqual(speakerFrames(ws), [{ header: [1, 2, 0, 0], names: [A, B] }]);
 
   realtime.setSpeakers({ video: [] });
-  await settle();
+  await until(() => speakerFrames(ws).length >= 2);
   assert.deepEqual(speakerFrames(ws).at(-1), { header: [0, 0, 1, 0], names: [] });
 
   realtime.setSpeakers({ voice: null });
-  await settle();
+  await until(() => speakerFrames(ws).length >= 3);
   assert.deepEqual(speakerFrames(ws).at(-1), { header: [2, 0, 0, 0], names: [] });
 });
 
@@ -109,14 +113,18 @@ test('every list goes again on ready, and a relay opened later starts with them'
   realtime.setSpeakers({ voice: [A], video: [B] });
   const { ws, off } = await readyRelay(realtime);
   t.after(off);
-  const first = speakerFrames(ws);
+  // One frame for each kind, signed at the same time: either may reach the socket first,
+  // and the order means nothing (each frame keeps the other kind). Compared voice first.
+  const voiceFirst = (frames) => [...frames].sort((a, b) => b.header[0] - a.header[0]);
+  await until(() => speakerFrames(ws).length >= 2);
+  const first = voiceFirst(speakerFrames(ws));
   assert.deepEqual(first, [
     { header: [1, 1, 0, 0], names: [A] },
     { header: [0, 0, 1, 1], names: [B] },
   ]);
   ws.onmessage?.({ data: JSON.stringify({ type: 'ready', gameTokenId: '5' }) });
-  await settle();
-  assert.deepEqual(speakerFrames(ws).slice(first.length), first);
+  await until(() => speakerFrames(ws).length >= 4);
+  assert.deepEqual(voiceFirst(speakerFrames(ws).slice(first.length)), first);
 });
 
 test('a list over 32 is refused before anything is sent', () => {

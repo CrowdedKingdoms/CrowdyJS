@@ -120,6 +120,164 @@ super-admin's session). There is no SDK replacement.
 `dev`'s SDL after #417 merged (`npm run schema:sync:paths -- --schema <that schema.gql>`, then
 `npm run codegen`).
 
+## 18.42.0: open fleet sessions listed, recorded edits counted and removed, and a client that finds another address
+
+This release needs Application API v2.95.0 or later, because `managedPlayers.settings`
+selects `fleetSessionsOpen`. Nothing was removed and no call changed its arguments, so most
+games need no change. Read the points that name what you use: a game server fleet (1, 2),
+an organization's Players page (2, 3), a world whose edit log grows (4, 5), code that
+refreshes app tokens (6, 9), and a client that only makes requests (8). Three things
+change where a client sends its requests without any change in your code: points 8, 9,
+and 11.
+
+1. **`fleetSessions.list(orgId, { appId? })` lists an organization's open fleet sessions.**
+   Each has its `gameTokenId`, `appId`, `orgTokenId`, `maxPlayers`, `openedAt`,
+   `refreshedAt`, and `expiresAt`, and none has a token (`FleetSessionListing`). A game
+   server that is killed leaves its session open until it expires. A session whose
+   `refreshedAt` is older than your servers' refresh interval belongs to a server that has
+   gone: end it with `fleetSessions.close`. An org token with scope `fleet:session` lists
+   its own organization's sessions, and so does an admin of the organization with a
+   session that holds `manage_players`. The README's
+   [A killed server leaves its session open](README.md#a-killed-server-leaves-its-session-open)
+   has an example.
+2. **An admin of the organization closes any of its fleet sessions.** `fleetSessions.close`
+   keeps its arguments and its answer. With the org token that opened the session it ends
+   that session, as before, and it answers `false` for a session another org token opened.
+   With an admin's session that holds `manage_players` it ends any session of the
+   organization in that app, whichever org token opened it. With a session as the bearer,
+   `list` and `close` also run in a browser page. With an org token they refuse to run
+   there, as before. The check reads the token from the transport that sends the request
+   (`GraphQLClient.bearer()`), so it cannot be told another token than the one that goes
+   out. A transport of your own that has no `bearer()` runs `list` and `close` only on a
+   server.
+3. **`managedPlayers.settings(orgId)` reports `fleetSessionsOpen`.** It is the number of
+   fleet sessions the organization holds now, over all its apps, beside `maxFleetSessions`.
+   The call needed Application API v2.89.0 in 18.41.0 and needs v2.95.0 now: an earlier API
+   refuses the selection.
+4. **`voxels.count(selection)` counts an app's recorded voxel edits.** It answers `edits`
+   (a decimal string) and `chunks` for every edit of the app, a box of chunks, a time
+   window, or both. It needs `manage_apps` on the app, with an app token of an account that
+   holds it.
+5. **`voxels.delete(input)` removes recorded voxel edits, and it is a dry run unless you
+   pass `dryRun: false`.** The SDK sends `dryRun` only when you give it, and the Application
+   API's default is a dry run. A removal with neither a box nor a time window is refused
+   unless it says `everything: true`. Removed edits cannot be brought back. One call
+   removes for a bounded time and answers `complete: false` when matching edits are left:
+   call again with the same input, or use `voxels.deleteUntilComplete(input, { maxCalls? })`,
+   which repeats the call and sums what was removed (`VoxelUpdatesDeletion`). A reader that
+   keeps a region current with `voxels.listByDistance` and `since` reads the region again
+   after a removal, because a read with `since` cannot report an edit that is gone. Pass
+   `since` the newest `createdAt` you have read, less a few seconds. The README's
+   [Recorded voxel edits](README.md#recorded-voxel-edits-count-them-and-remove-them) has
+   the rules.
+6. **A refresh whose answer is lost is sent again.** From Application API v2.95.0 the old
+   app token stays valid for one minute after a refresh, or until its own expiry if that is
+   sooner, and a refresh sent again with it answers the same new token. `portal.refresh()`
+   (and `refreshGameplayToken()`, which calls it) now sends a refresh again when no answer
+   came: a network failure, a timeout, or a gateway's 502, 503, or 504. It sends it up to
+   twice more, 0.5 and 2 seconds apart, with the token it still holds, and then throws the
+   last failure. A refusal is thrown at once, as before. Two things change for your code. A
+   refresh that fails this way takes longer to fail, by the resends and their waits. And
+   your own retry is safe now: after a failed refresh the client still holds the old token,
+   and calling `refresh()` again within the minute answers the same new token. A game
+   server that refreshes its players' tokens with its own HTTP client can send a lost
+   refresh again in the same way. Signing out with either token ends both.
+7. **`serverStatus.serverWithLeastClients()` asks once.** Nothing changed here, and its
+   documentation now says so: after `PLATFORM_BUSY` the SDK does not ask again. Wait
+   `retryWaitMs(platformBusyOf(err).retryAfterMs)` before your next call, and make that
+   call from one place.
+
+8. **Requests that get no answer start a re-discovery.** Until 18.42.0 only the realtime
+   connection made the client ask the shared origin (`realtime.discoveryUrl`) where to go.
+   A client that only made requests stayed on an API instance that had gone, and every
+   request failed. Now the client counts requests in a row that got no answer: a network
+   failure, a timeout, or a gateway's 502, 503, or 504 with no GraphQL errors. Any answer
+   starts the count again. At `realtime.rediscoverAfterFailures` (3 by default) the client
+   asks the shared origin where its app is served and moves there, its requests and its
+   realtime connection together. What to know:
+   - The request that failed is not sent again. Your next request goes to the new address.
+     The request that reached the count waits for the question, 10 seconds at most, before
+     it fails.
+   - The client asks about its app. It learns the app from its realtime subscription, from
+     an app token it stored (`portal.exchangeCode`, `refresh`, `adoptAppToken`,
+     `exchangeManagedPlayerAssertion`, `signInWithMinecraft`), or from the new `appId` of
+     its configuration. `client.activeAppId()` returns it. A client that knows no app logs
+     one warning and stays. Set `appId` on a client you give a minted token with `setToken`.
+   - The client remembers the addresses it could not reach, eight at most, five minutes
+     each (`UnreachableAddresses`). When the shared origin's answer names one of them, the
+     client moves to the shared origin itself. The realtime connection's own re-discovery
+     uses the same memory.
+   - The shared origin's answer is now followed only by the rule of point 11: an answer
+     that fails it is logged and not followed. This also applies to the realtime
+     connection's re-discovery through `discoveryUrl`, which followed any answer before.
+     A `realtime.rediscover` callback of your own is followed as before.
+   - `client.rediscoverEndpoint({ appId?, unreachable? })` asks on your word, counts the
+     address in use as one you could not reach, and returns `{ moved, endpoint,
+     onSharedOrigin, nowhereElse }` (`RediscoverResult`).
+   - `realtime.rediscoverAfterFailures: 0` switches the requests' count off. A client with
+     no `discoveryUrl` and no `rediscover` callback never re-discovers, as before.
+   - The re-discovery question now waits 10 seconds at most
+     (`REDISCOVER_PROBE_TIMEOUT_MS`, or the client's `timeout` when that is shorter), and
+     it goes through the `fetch` you configured.
+   - A bare `GraphQLClient` has `setUnreachableHandler(afterFailures, handler)` and
+     `bearer()`, and `request` and `query` take `{ endpoint }` to send one request to an
+     endpoint you name.
+9. **The client uses the address a refresh answers.** From Application API v2.95.1 a
+   refresh is answered with the address of the API instance that answered it while that
+   instance stays in service. The address then differs from the endpoint in use only when
+   the instance is about to be removed, or when the client called through the shared
+   origin. After `portal.refresh()` (and `refreshGameplayToken()`), when the answer's
+   `applicationApiUrl` names another address, the client sends its next request there and
+   opens its next realtime connection at `applicationApiWsUrl`. What to know:
+   - A refresh closes nothing. While a realtime connection is open or opening, requests
+     and the connection both stay, and the instance's word that it is leaving moves them
+     together, as before. `refreshGameplayToken()` on the binary relay closes the relay
+     before the refresh, so the relay opens at the answered address.
+   - A client whose `httpUrl` is the shared origin moves to an instance's own address at
+     its first refresh with no realtime connection open. If your page's content policy
+     names only the shared origin, set `followRefreshAddress: false`.
+   - An address the client could not reach in the last five minutes is not followed, and
+     neither is one that fails the rule of point 11.
+   - The rule is made for Application API v2.95.1 and later. An earlier API answers a
+     refresh with another instance in service most of the time, and following it is
+     harmless: each such address serves the app.
+   - Code that moved a client itself after a refresh
+     (`client.graphql.setEndpoint(refreshed.applicationApiUrl)`) can stop.
+10. **Every send of one refresh goes to one address.** `portal.refresh()` reads the
+    endpoint once. A refresh sent again after a lost answer goes where its first send
+    went, whatever moved the client meanwhile, and the address the answer names is used
+    only once the answer is in hand. `voxels.deleteUntilComplete` copies its input once,
+    before the first call: changing your object while the calls run changes none of them.
+
+11. **One rule decides whether the client follows an address a server names.** It applies
+    to a `WRONG_DATACENTER` refusal (over HTTP and over the WebSocket), the binary relay's
+    request to reconnect elsewhere, the shared origin's answer to a re-discovery, the move
+    to the shared origin itself, and the address a refresh answers. The address must be
+    on the estate the client is on (the same host, or the same site). When either host is
+    an IP address, the two must be the same host. A client on `https` or `wss` is not
+    moved to `http` or `ws`; a client on `http`, as in local development, still follows
+    an `http` address. What changes for your code:
+    - **A `WRONG_DATACENTER` refusal that names an address outside the estate is no longer
+      followed.** Through 18.41.0 the client moved wherever the refusal said. Now the
+      refusal comes back to you as it is, with no retry, and the client logs it once.
+      Every address the platform names for a tier is on that tier's estate, so a client
+      of the platform sees no difference.
+    - **The relay's request to reconnect is checked on both of its addresses.** Before,
+      only its WebSocket address was checked, and the requests followed its HTTP address
+      unchecked.
+    - **Two different IP addresses are no longer one estate.** The estate rule compared
+      the last two labels, which two IPv4 addresses can share. A client you run against IP
+      addresses follows a move only to the same address.
+    - **A move from `https` to `http` is refused on every path.** Before, only the host
+      was compared.
+
+New exports: `FleetSessionListing`, `FleetSessionInfo`, `VoxelUpdatesDeletion`,
+`VOXEL_UPDATES_DELETE_MAX_CALLS`, `RediscoverResult`, `UnreachableAddresses`, `addressKey`,
+`UNREACHABLE_ADDRESSES_MAX`, `UNREACHABLE_ADDRESS_FORGET_MS`, `REDISCOVER_PROBE_TIMEOUT_MS`,
+`GraphQLRequestOptions`, `UnreachableEndpoint`, and the generated
+`VoxelUpdateSelectionInput`, `DeleteVoxelUpdatesInput`, `VoxelUpdateCount`, and
+`DeleteVoxelUpdatesResult`.
+
 ## 18.41.0: a player's client checks what it receives, and Application API v2.90.0
 
 This release needs Application API v2.90.0 or later, because every call that answers an app

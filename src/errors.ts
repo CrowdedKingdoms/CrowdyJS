@@ -708,9 +708,10 @@ export function orgTokenRequiredOf(value: unknown): boolean {
 /**
  * Whether an error is a `FLEET_SESSION_LIMIT` refusal (HTTP 403) from `fleetSessions.open`:
  * the organization holds as many fleet sessions as it may (the Application API's
- * `orgManagedPlayerSettings.maxFleetSessions`, 512 unless an operator set another).
- * Close the sessions of game servers that have stopped, or wait for them to end at their
- * `expiresAt`. Not fixed by retrying before one has closed.
+ * `orgManagedPlayerSettings.maxFleetSessions`; `fleetSessionsOpen` beside it is how many it
+ * holds now). Close the sessions of game servers that have stopped (`fleetSessions.list`
+ * finds the ones a killed server left open), or wait for them to end at their `expiresAt`.
+ * Not fixed by retrying before one has closed.
  */
 export function fleetSessionLimitOf(value: unknown): boolean {
   return errorWithCode(value, FLEET_SESSION_LIMIT_CODE) !== null;
