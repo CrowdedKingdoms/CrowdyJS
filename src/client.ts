@@ -24,6 +24,7 @@ import {
   type CrowdyGraphQLErrorPayload,
 } from './errors.js';
 import { moveFromErrors, type DatacenterMove } from './datacenter-redirect.js';
+import { gotNoAnswer } from './dropped-read.js';
 import type { LbCookieStore } from './lb-cookie-store.js';
 import { CROWDY_DEFAULT_HTTP_ORIGIN } from './default-origin.js';
 
@@ -85,6 +86,35 @@ export interface GraphQLClientConfig {
   fetch?: typeof fetch;
 }
 
+/** Options for one request of {@link GraphQLClient}. */
+export interface GraphQLRequestOptions {
+  /**
+   * Abort the request from your own `AbortController` (in addition to the built-in timeout).
+   * Aborting it rejects with the signal's reason, not a {@link CrowdyTimeoutError}.
+   */
+  signal?: AbortSignal;
+  /**
+   * Send this request to this GraphQL endpoint, whatever the client's own endpoint is by
+   * then. For a request that is sent again and must go where its first send went
+   * (`portal.refresh` sends a lost refresh again this way, with the token it still holds).
+   * A `WRONG_DATACENTER` refusal is still followed once, to the endpoint the refusal names.
+   */
+  endpoint?: string;
+}
+
+/**
+ * What {@link GraphQLClient} tells its unreachable handler: the endpoint a run of requests
+ * got no answer from.
+ */
+export interface UnreachableEndpoint {
+  /** The GraphQL endpoint those requests were sent to, still the client's when the last failed. */
+  endpoint: string;
+  /** How many requests in a row got no answer from it. */
+  failures: number;
+  /** The last failure's message, one line. */
+  lastError: string;
+}
+
 /**
  * Low-level HTTP transport for GraphQL operations against the game or
  * management API. It POSTs operations to a single endpoint, attaches the
@@ -117,6 +147,11 @@ export class GraphQLClient {
   private onWrongDatacenter?: (
     move: DatacenterMove,
   ) => boolean | Promise<boolean>;
+  /** Requests in a row that got no answer from the endpoint in use. */
+  private unreachableCount = 0;
+  private unreachableAfter = 0;
+  private unreachableHandler: ((gone: UnreachableEndpoint) => void | Promise<void>) | null = null;
+  private unreachableHandlerRunning = false;
 
   get endpoint(): string {
     return this.graphqlEndpoint;
@@ -129,6 +164,36 @@ export class GraphQLClient {
    */
   bearer(): string | null {
     return this.session.getToken() ?? null;
+  }
+
+  /**
+   * Be told when requests in a row get no answer from the endpoint in use.
+   *
+   * A request counts when it did not reach the Application API: a network failure, a
+   * timeout, or a gateway's 502, 503 or 504 with no GraphQL errors in the body (the rule of
+   * `portal.refresh`'s resend). Any answer starts the count again, whatever its HTTP status
+   * or its GraphQL errors. A request the caller aborted counts for nothing either way, and
+   * so does a request sent to an endpoint the client has since left. {@link setEndpoint}
+   * starts the count again.
+   *
+   * At `afterFailures` the handler is called once, and the request that reached the count
+   * waits for it before it rejects. While the handler runs no failure is counted, so
+   * requests that fail together report once; afterwards the count starts again. The handler
+   * may call {@link setEndpoint}. A handler that throws is contained. The request that
+   * failed is not sent again: a mutation that timed out may have been applied.
+   *
+   * `CrowdyClient` sets a handler that re-discovers. A probe made from a handler must use
+   * another client: this one's endpoint is the address that does not answer.
+   *
+   * @param afterFailures - The count that calls the handler; below 1 switches it off.
+   * @param handler - The handler, or `null` for none.
+   */
+  setUnreachableHandler(
+    afterFailures: number,
+    handler: ((gone: UnreachableEndpoint) => void | Promise<void>) | null,
+  ): void {
+    this.unreachableAfter = Number.isFinite(afterFailures) ? Math.floor(afterFailures) : 0;
+    this.unreachableHandler = handler;
   }
 
   /**
@@ -193,6 +258,8 @@ export class GraphQLClient {
    * @param endpoint Absolute GraphQL URL to POST to from now on.
    */
   setEndpoint(endpoint: string): void {
+    // What the endpoint it leaves did not answer says nothing about the next one.
+    if (endpoint !== this.graphqlEndpoint) this.unreachableCount = 0;
     this.graphqlEndpoint = endpoint;
   }
 
@@ -207,9 +274,10 @@ export class GraphQLClient {
    * @param document - The typed operation document (e.g. `ActorDocument`).
    * @param variables - Variables for the operation; omit for operations that
    *   take none.
-   * @param options - Optional `signal` to abort the request from your own
-   *   `AbortController` (in addition to the built-in timeout). Aborting it rejects
-   *   with the signal's reason, not a {@link CrowdyTimeoutError}.
+   * @param options - {@link GraphQLRequestOptions}: a `signal` to abort the request
+   *   from your own `AbortController` (in addition to the built-in timeout; aborting
+   *   it rejects with the signal's reason, not a {@link CrowdyTimeoutError}), and an
+   *   `endpoint` to send this one request to.
    * @returns The operation's `data` payload.
    * @throws {CrowdyHttpError} on a non-2xx HTTP status.
    * @throws {CrowdyGraphQLError} when the response carries a non-empty
@@ -221,7 +289,7 @@ export class GraphQLClient {
   async request<TResult, TVariables>(
     document: TypedDocumentNode<TResult, TVariables>,
     variables?: TVariables,
-    options: { signal?: AbortSignal } = {},
+    options: GraphQLRequestOptions = {},
   ): Promise<TResult> {
     const queryStr = print(document);
     return this.query<TResult>(
@@ -241,8 +309,9 @@ export class GraphQLClient {
    * @typeParam T - Expected shape of the returned `data` (defaults to `any`).
    * @param query - The GraphQL document text.
    * @param variables - Variable values keyed by name. Defaults to `{}`.
-   * @param options - Optional `signal` to abort from your own
-   *   `AbortController`; otherwise the internal timeout controls abortion.
+   * @param options - {@link GraphQLRequestOptions}: a `signal` to abort from your
+   *   own `AbortController` (otherwise the internal timeout controls abortion), and
+   *   an `endpoint` to send this one request to.
    * @returns The response's `data` payload, typed as `T`.
    * @throws {CrowdyHttpError} on a non-2xx HTTP status.
    * @throws {CrowdyGraphQLError} when the response carries a non-empty
@@ -254,10 +323,10 @@ export class GraphQLClient {
   async query<T = any>(
     query: string,
     variables: Record<string, unknown> = {},
-    options: { signal?: AbortSignal } = {},
+    options: GraphQLRequestOptions = {},
   ): Promise<T> {
     try {
-      return await this.attempt<T>(query, variables, options);
+      return await this.attemptCounted<T>(query, variables, options, options.endpoint || this.graphqlEndpoint);
     } catch (error) {
       const move =
         error instanceof CrowdyGraphQLError
@@ -293,7 +362,58 @@ export class GraphQLClient {
         `moved to ${move.appDatacenter ?? 'the app\u2019s datacenter'} at ` +
           `${move.applicationApiUrl} and retrying`,
       );
-      return await this.attempt<T>(query, variables, options);
+      // The retry goes where the refusal sent the client, also for a request that named
+      // its own endpoint: the server has just said that endpoint is the wrong one.
+      return await this.attemptCounted<T>(query, variables, options, this.graphqlEndpoint);
+    }
+  }
+
+  /**
+   * One HTTP round trip to `sentTo`, counted: an answer starts the unreachable count again,
+   * and a request that got none adds to it ({@link setUnreachableHandler}).
+   */
+  private async attemptCounted<T>(
+    query: string,
+    variables: Record<string, unknown>,
+    options: GraphQLRequestOptions,
+    sentTo: string,
+  ): Promise<T> {
+    try {
+      const data = await this.attempt<T>(query, variables, options, sentTo);
+      if (sentTo === this.graphqlEndpoint) this.unreachableCount = 0;
+      return data;
+    } catch (error) {
+      await this.noteFailure(sentTo, error, options.signal);
+      throw error;
+    }
+  }
+
+  /** Count a failed request toward the unreachable handler, or start the count again. */
+  private async noteFailure(sentTo: string, error: unknown, caller: AbortSignal | undefined): Promise<void> {
+    // The caller's own abort says nothing of the endpoint, and neither does a request to
+    // an endpoint the client has since left.
+    if (caller?.aborted || sentTo !== this.graphqlEndpoint) return;
+    if (!gotNoAnswer(error)) {
+      this.unreachableCount = 0;
+      return;
+    }
+    if (this.unreachableHandlerRunning) return;
+    this.unreachableCount += 1;
+    const handler = this.unreachableHandler;
+    if (!handler || this.unreachableAfter < 1 || this.unreachableCount < this.unreachableAfter) return;
+    const gone: UnreachableEndpoint = {
+      endpoint: sentTo,
+      failures: this.unreachableCount,
+      lastError: oneLine(error),
+    };
+    this.unreachableCount = 0;
+    this.unreachableHandlerRunning = true;
+    try {
+      await handler(gone);
+    } catch (handlerError) {
+      this.logger.warn?.('the unreachable-endpoint handler failed', handlerError);
+    } finally {
+      this.unreachableHandlerRunning = false;
     }
   }
 
@@ -301,7 +421,8 @@ export class GraphQLClient {
   private async attempt<T>(
     query: string,
     variables: Record<string, unknown>,
-    options: { signal?: AbortSignal },
+    options: GraphQLRequestOptions,
+    sentTo: string,
   ): Promise<T> {
     const controller = new AbortController();
     let timedOut = false;
@@ -320,7 +441,7 @@ export class GraphQLClient {
 
     try {
       const requestBody = { query, variables };
-      const response = await (this.fetchImpl ?? fetch)(this.graphqlEndpoint, {
+      const response = await (this.fetchImpl ?? fetch)(sentTo, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -383,6 +504,12 @@ export class GraphQLClient {
       caller?.removeEventListener('abort', followCaller);
     }
   }
+}
+
+/** An error's message on one line, for a log: never the error itself, whose cause may hold a URL. */
+function oneLine(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.split('\n', 1)[0].slice(0, 200);
 }
 
 /**

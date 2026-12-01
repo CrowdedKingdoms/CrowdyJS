@@ -499,7 +499,24 @@ export class PortalAPI {
      * See `embedded-host.ts` for what changes when a shell answers.
      */
     private readonly embeddedHost: EmbeddedHost | null = null,
+    /**
+     * Told of each app token this client stores, before it is stored: the answer, and
+     * whether a refresh made it. `createCrowdyClient` supplies it, to learn the app the
+     * client plays and to use the address a refresh answers. What it throws is ignored: an
+     * answer in hand is stored whatever the listener did.
+     */
+    private readonly onAppToken: ((answer: AppTokenResponse, refreshed: boolean) => void) | null = null,
   ) {}
+
+  /** Store an app token this client was answered or given, telling the listener first. */
+  private store(answer: AppTokenResponse, refreshed: boolean): void {
+    try {
+      this.onAppToken?.(answer, refreshed);
+    } catch {
+      // The token is stored whatever the listener did.
+    }
+    this.session.setToken(answer.token);
+  }
 
   /** The shell framing this game, if one has said hello. Null when top-level or self-hosted. */
   embeddedHostInfo() {
@@ -570,7 +587,7 @@ export class PortalAPI {
     const data = await this.api.request(ExchangePortalCodeDocument, {
       input: { code, codeVerifier },
     });
-    this.session.setToken(data.exchangePortalCode.token);
+    this.store(data.exchangePortalCode, false);
     return data.exchangePortalCode;
   }
 
@@ -591,7 +608,22 @@ export class PortalAPI {
    * minute and get the same new token. After the minute the old token is
    * refused and the player signs in again. Signing out with either token ends
    * both. An Application API older than v2.95.0 ends the old token at once, so
-   * there a resend after a lost answer is refused.
+   * there a resend after a lost answer is refused. Every send of one refresh goes
+   * to the endpoint the first send went to.
+   *
+   * **The client uses the address a refresh answers** (18.42.0, Application API
+   * v2.95.1). A refresh is answered with the address of the instance that
+   * answered it while that instance stays in service, so `applicationApiUrl`
+   * differs from the endpoint in use only when the instance is about to be
+   * removed, or when the call came through the shared origin. A client made by
+   * `createCrowdyClient` then sends its next request to that address, and opens
+   * its next realtime connection at `applicationApiWsUrl`. It closes nothing:
+   * while a realtime connection is open or opening, requests and the connection
+   * both stay where they are, and the instance's own word that it is draining
+   * moves them together. An address the client could not reach in the last five
+   * minutes is not followed, and neither is one outside the estate the client
+   * is on. `followRefreshAddress: false` in the client's configuration switches
+   * this off.
    *
    * Refused with `LEGAL_ACCEPTANCE_REQUIRED` ({@link isLegalAcceptanceRequiredError})
    * when the player's stored consents are missing or a required document has a
@@ -616,13 +648,20 @@ export class PortalAPI {
     // a refusal is the API's answer, and sending it again would only repeat it. Not sent
     // again if the session's token changed while it waited (a sign-out, another sign-in):
     // the resend would refresh a token this call was never about.
+    //
+    // EVERY SEND GOES TO ONE ADDRESS. The endpoint is read once, here, and each send names
+    // it: a resend carries the token the first send carried, so it goes where the first
+    // send went, whatever moved the client's endpoint meanwhile (a re-discovery, another
+    // refresh's answer). The address this refresh's own answer names is used only once
+    // that answer is in hand (`store`), for the requests after it.
     const held = this.session.getToken();
+    const sentTo = this.api.getEndpoint();
     for (let resends = 0; ; resends += 1) {
       try {
         const data = currentServer
-          ? await this.api.request(RefreshAppTokenOnServerDocument, { currentServer })
-          : await this.api.request(RefreshAppTokenDocument, {});
-        this.session.setToken(data.refreshAppToken.token);
+          ? await this.api.request(RefreshAppTokenOnServerDocument, { currentServer }, { endpoint: sentTo })
+          : await this.api.request(RefreshAppTokenDocument, {}, { endpoint: sentTo });
+        this.store(data.refreshAppToken, true);
         return data.refreshAppToken;
       } catch (error) {
         if (resends >= APP_TOKEN_REFRESH_RESEND_WAITS_MS.length || !gotNoAnswer(error)) throw error;
@@ -665,7 +704,7 @@ export class PortalAPI {
         "adoptAppToken: that is an org token, your organization's server credential. Give the device the app token mintManagedPlayerToken returns, never the org token.",
       );
     }
-    this.session.setToken(token);
+    this.store(response, false);
     return response;
   }
 
@@ -691,7 +730,7 @@ export class PortalAPI {
     const data = await this.api.request(ExchangeManagedPlayerAssertionDocument, {
       input: { appId: params.appId, assertion: params.assertion },
     });
-    this.session.setToken(data.exchangeManagedPlayerAssertion.token);
+    this.store(data.exchangeManagedPlayerAssertion, false);
     return data.exchangeManagedPlayerAssertion;
   }
 
@@ -742,7 +781,7 @@ export class PortalAPI {
         : {}),
     };
     const data = await this.api.request(SignInWithMinecraftDocument, { input });
-    this.session.setToken(data.signInWithMinecraft.token);
+    this.store(data.signInWithMinecraft, false);
     return data.signInWithMinecraft;
   }
 

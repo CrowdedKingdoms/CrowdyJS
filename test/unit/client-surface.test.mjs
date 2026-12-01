@@ -40,6 +40,10 @@ test('client exposes the full management + game sub-client surface', async () =>
     wsUrl: 'wss://game.invalid',
   });
   assertMethods(client, 'client', ['refreshGameplayToken', 'waitForGameplayTokenRefresh']);
+  // The request path's re-discovery (18.42.0).
+  assertMethods(client, 'client', ['rediscoverEndpoint', 'activeAppId']);
+  assertMethods(client.graphql, 'graphql', ['bearer', 'setUnreachableHandler', 'setEndpoint', 'getEndpoint']);
+  assertMethods(client.realtime, 'realtime', ['followEndpoint', 'appId', 'moveToDatacenter']);
 
   // Existing client-facing sub-clients still present.
   for (const k of [

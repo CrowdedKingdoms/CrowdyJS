@@ -31,6 +31,8 @@ function recorder(answer) {
   const calls = [];
   return {
     calls,
+    // `portal.refresh` reads the endpoint once and names it on every send (18.42.0).
+    getEndpoint: () => 'https://ck.example.test/graphql',
     request: async (document, variables) => {
       const operation = document.definitions.find((d) => d.kind === 'OperationDefinition');
       const field = operation.selectionSet.selections[0];

@@ -1326,16 +1326,63 @@ export class RealtimeClient {
     httpUrl: string;
     wsUrl?: string | null;
     datacenter?: string;
+    /** Why, for the log, when the move is not a datacenter's. */
+    reason?: string;
+    /**
+     * Reopen a live GraphQL subscription at the new address now. For a move the client
+     * makes because its requests got no answer: the socket may still be open on the
+     * instance it leaves, and the UDP proxy session its sends use is on the instance the
+     * requests go to.
+     */
+    reopen?: boolean;
   }): void {
     const wsUrl = target.wsUrl || httpToWebsocketUrl(target.httpUrl);
     if (!wsUrl) return;
+    const before = this.wsUrl;
     this.moveToDirectedEndpoint({
       httpUrl: target.httpUrl,
       wsUrl,
-      reason: target.datacenter
-        ? `app is served from '${target.datacenter}'`
-        : 'app is served from another datacenter',
+      reason:
+        target.reason ??
+        (target.datacenter
+          ? `app is served from '${target.datacenter}'`
+          : 'app is served from another datacenter'),
     });
+    if (target.reopen && this.wsUrl !== before) this.restartGraphqlSubscription();
+  }
+
+  /** The app the realtime session is subscribed for, or `null` before the first subscribe. */
+  appId(): string | null {
+    return this.subscribedAppId;
+  }
+
+  /**
+   * Use `wsUrl` for whatever this client opens next, without closing anything. For the
+   * address a token refresh answers: requests and the realtime connection move together, so
+   * this answers `false`, and changes nothing, while a realtime connection is wanted (open,
+   * opening or reconnecting). The caller then leaves its requests where they are too: a
+   * live connection is moved by the instance's own word that it is draining, which brings
+   * the requests along.
+   *
+   * @returns Whether the address was taken.
+   */
+  followEndpoint(wsUrl: string): boolean {
+    if (this.desired) return false;
+    if (!wsUrl || wsUrl === this.wsUrl) return true;
+    this.wsUrl = wsUrl;
+    this.binaryRelayUrl = deriveBinaryRelayUrl(wsUrl);
+    this.connectFailures = 0;
+    this.sessionEpochValue += 1;
+    // A relay that was closed holds the address it was built with: the next open builds one.
+    if (this.binaryRelay) {
+      try {
+        this.binaryRelay.disconnect();
+      } catch {
+        // Already closed.
+      }
+      this.binaryRelay = null;
+    }
+    return true;
   }
 
   /**

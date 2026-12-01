@@ -40,6 +40,8 @@ test('PortalAPI.refresh routes by whether a server was named', async () => {
   const { PortalAPI } = await import('../../dist/domains/portal.js');
   const calls = [];
   const api = {
+    // `refresh` reads the endpoint once and names it on every send (18.42.0).
+    getEndpoint: () => 'https://ck-api-1.example.test/graphql',
     request: async (doc, vars) => {
       calls.push({ vars, text: JSON.stringify(doc).includes('RefreshAppTokenOnServer') });
       return {
