@@ -327,7 +327,8 @@ export class VoxelsAPI {
    * `complete` or `maxCalls` calls were made, with the totals. For a removal
    * too large for one call. `dryRun` is passed as you give it, so this is a dry
    * run too unless the input says `dryRun: false`; a dry run completes in one
-   * call.
+   * call. The input is copied once, before the first call: changing your object
+   * while the calls run changes none of them.
    *
    * A call that fails stops the loop and its error is thrown. What the earlier
    * calls removed stays removed, and calling again with the same input removes
@@ -350,13 +351,21 @@ export class VoxelsAPI {
     if (!Number.isInteger(maxCalls) || maxCalls < 1) {
       throw new RangeError('voxels.deleteUntilComplete takes a maxCalls that is a whole number of 1 or more');
     }
+    // One copy, taken before the first call: every call sends what the caller gave then.
+    // A caller that changes its object while the loop runs (its `dryRun` above all) changes
+    // no call that is still to be made.
+    const sent = Object.freeze({
+      ...input,
+      ...(input.lowChunk ? { lowChunk: Object.freeze({ ...input.lowChunk }) } : {}),
+      ...(input.highChunk ? { highChunk: Object.freeze({ ...input.highChunk }) } : {}),
+    });
     let edits = BigInt(0);
     let chunks = 0;
     let calls = 0;
     let dryRun = true;
     let complete = false;
     while (!complete && calls < maxCalls) {
-      const answer = await this.delete(input);
+      const answer = await this.delete(sent);
       calls += 1;
       edits += BigInt(answer.edits);
       chunks += answer.chunks;

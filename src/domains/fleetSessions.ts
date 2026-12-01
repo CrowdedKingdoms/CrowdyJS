@@ -110,15 +110,21 @@ export function fleetCurrentServer(server: {
 
 export class FleetSessionsAPI {
   /**
-   * @param graphql - The client's transport.
-   * @param bearer - Reads the token the client's requests carry. `list` and `close` use it
-   *   to tell an org token (a server's) from an admin's session (which a page may hold).
-   *   `CrowdyClient` supplies it. Without it both calls run only on a server.
+   * @param graphql - The client's transport. `list` and `close` ask it which token its
+   *   requests carry (`GraphQLClient.bearer()`), to tell an org token (a server's) from an
+   *   admin's session (which a page may hold). The token is read from the transport that
+   *   sends the request, so the check cannot be given another answer. A transport that
+   *   cannot say runs both calls only on a server.
    */
-  constructor(
-    private readonly graphql: GraphQLClient,
-    private readonly bearer?: () => string | null | undefined,
-  ) {}
+  constructor(private readonly graphql: GraphQLClient) {}
+
+  /** The token the transport's next request carries; `undefined` when it cannot say. */
+  private bearer(): string | null | undefined {
+    const read = (this.graphql as { bearer?: unknown }).bearer;
+    if (typeof read !== 'function') return undefined;
+    const token: unknown = read.call(this.graphql);
+    return typeof token === 'string' || token === null ? token : undefined;
+  }
 
   /**
    * Open a fleet session in one of the organization's apps (`openFleetSession`), when the
@@ -175,7 +181,7 @@ export class FleetSessionsAPI {
    * Revoking an org token still ends every session that token opened.
    */
   async close(input: CloseFleetSessionInput): Promise<boolean> {
-    assertOrganizationServerForOrgToken('fleetSessions.close', this.bearer);
+    assertOrganizationServerForOrgToken('fleetSessions.close', this.bearer());
     const data = await this.graphql.request(CloseFleetSessionDocument, { input });
     return data.closeFleetSession;
   }
@@ -206,7 +212,7 @@ export class FleetSessionsAPI {
    *   the organization's).
    */
   async list(orgId: string, options: { appId?: string } = {}): Promise<FleetSessionListing[]> {
-    assertOrganizationServerForOrgToken('fleetSessions.list', this.bearer);
+    assertOrganizationServerForOrgToken('fleetSessions.list', this.bearer());
     const data = await this.graphql.request(
       FleetSessionsDocument,
       options.appId == null ? { orgId } : { orgId, appId: options.appId },

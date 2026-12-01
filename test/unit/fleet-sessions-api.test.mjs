@@ -261,6 +261,50 @@ test('with a session as the bearer, list and close run in a page; open and refre
   assert.equal(requests.length, 3, 'the org token was put on no request');
 });
 
+test('the page guard reads the token the transport sends, so a hand-built instance cannot be told another', async (t) => {
+  const { FleetSessionsAPI } = await import('../../dist/domains/fleetSessions.js');
+  const session = new sdk.SessionStore();
+  const sent = [];
+  const graphql = new sdk.GraphQLClient(
+    {
+      graphqlEndpoint: 'https://ck.example.test/graphql',
+      fetch: async (_url, init) => {
+        sent.push(new Headers(init.headers).get('authorization'));
+        return new Response(JSON.stringify({ data: { fleetSessions: [], closeFleetSession: false } }), { status: 200 });
+      },
+    },
+    session,
+  );
+  // A second argument that claims the bearer is a session: it is not read (18.42.0's first
+  // build took one, and the security review found it could disagree with the transport).
+  const fleetSessions = new FleetSessionsAPI(graphql, () => ADMIN_SESSION);
+  globalThis.window = globalThis;
+  globalThis.document = {};
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+  });
+
+  session.setToken(ORG_TOKEN);
+  assert.equal(graphql.bearer(), ORG_TOKEN, 'what the transport will send');
+  await assert.rejects(fleetSessions.list('3'), /org token, which never goes into a browser page/);
+  await assert.rejects(fleetSessions.close({ appId: '7', gameTokenId: '9001' }), /org token, which never goes into a browser page/);
+  assert.deepEqual(sent, [], 'the org token was put on no request');
+
+  // The same instance with an admin's session in the same page: both calls run.
+  session.setToken(ADMIN_SESSION);
+  assert.deepEqual(await fleetSessions.list('3'), []);
+  assert.equal(await fleetSessions.close({ appId: '7', gameTokenId: '9001' }), false);
+  assert.deepEqual(sent, [`Bearer ${ADMIN_SESSION}`, `Bearer ${ADMIN_SESSION}`]);
+
+  // A transport whose bearer() is not a function, or answers something that is no token,
+  // could not say: refused as an org token would be.
+  for (const odd of [{ bearer: ADMIN_SESSION }, { bearer: () => 42 }, { bearer: () => undefined }]) {
+    const unknown = new FleetSessionsAPI({ request: async () => assert.fail('no request'), ...odd });
+    await assert.rejects(unknown.list('3'), /org token, which never goes into a browser page/);
+  }
+});
+
 test('a FleetSessionsAPI built without a way to read the bearer runs list and close only on a server', async (t) => {
   const { FleetSessionsAPI } = await import('../../dist/domains/fleetSessions.js');
   const calls = [];

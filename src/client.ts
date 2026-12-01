@@ -123,6 +123,15 @@ export class GraphQLClient {
   }
 
   /**
+   * The Bearer token the next request will carry, or `null` when it will carry none. It
+   * reads the session the requests read, so a check made on it (a call that must not send
+   * an org token from a page) is a check on what is sent.
+   */
+  bearer(): string | null {
+    return this.session.getToken() ?? null;
+  }
+
+  /**
    * @param config - Endpoint, timeout, and logger options; see
    *   {@link GraphQLClientConfig}.
    * @param session - Shared session/token store. Its current token is read

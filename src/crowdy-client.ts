@@ -522,7 +522,7 @@ export class CrowdyClient {
     this.platform = new PlatformAPI(this.graphql);
     this.organizations = new OrganizationsAPI(this.graphql);
     this.managedPlayers = new ManagedPlayersAPI(this.graphql);
-    this.fleetSessions = new FleetSessionsAPI(this.graphql, () => this.session.getToken());
+    this.fleetSessions = new FleetSessionsAPI(this.graphql);
     this.appAccess = new AppAccessAPI(this.graphql);
     this.billing = new BillingAPI(this.graphql);
     this.payments = new PaymentsAPI(this.graphql);

@@ -190,6 +190,30 @@ test('deleteUntilComplete sends the same input until complete and sums the edits
   for (const sent of inputs) assert.deepEqual(sent, input);
 });
 
+test('deleteUntilComplete sends what it was given at the start, whatever the caller changes meanwhile', async () => {
+  // A preview that takes several calls (a dry run completes in one today; the loop must not
+  // depend on that). The caller flips its own object to a removal while the calls run.
+  const input = { appId: '7', lowChunk: { ...low }, highChunk: { ...high }, dryRun: true };
+  const inputs = [];
+  const voxels = new VoxelsAPI({
+    request: async (_document, variables) => {
+      inputs.push(JSON.parse(JSON.stringify(variables.input)));
+      // After the first call the caller's object says something else entirely.
+      input.dryRun = false;
+      input.everything = true;
+      input.lowChunk.x = '-9999';
+      delete input.highChunk;
+      return { deleteVoxelUpdates: { dryRun: true, edits: '10', chunks: 1, complete: inputs.length === 3 } };
+    },
+  });
+  const done = await voxels.deleteUntilComplete(input);
+  assert.equal(done.calls, 3);
+  assert.equal(done.dryRun, true);
+  for (const sent of inputs) {
+    assert.deepEqual(sent, { appId: '7', lowChunk: low, highChunk: high, dryRun: true }, 'every call is the preview that was asked for');
+  }
+});
+
 test('deleteUntilComplete stops at maxCalls and says the removal is not complete', async () => {
   assert.equal(sdk.VOXEL_UPDATES_DELETE_MAX_CALLS, 40);
   const input = { appId: '7', lowChunk: low, highChunk: high, dryRun: false };

@@ -72,16 +72,12 @@ const ORG_TOKEN_PREFIX = 'cko_';
  * not a server's. An admin's session is what a page holds (Studio is one), so with any other
  * bearer, or none, the call is made and the Application API decides.
  *
- * `bearer` reads the token the request will carry. Without it the bearer is unknown, and the
- * call is refused as an org token's would be.
+ * `bearer` is the token the request will carry, read from the transport that sends it
+ * (`GraphQLClient.bearer()`), so the check and the request cannot disagree. `undefined`
+ * means the transport could not say: the call is then refused as an org token's would be.
  */
-export function assertOrganizationServerForOrgToken(
-  what: string,
-  bearer: (() => string | null | undefined) | undefined,
-): void {
-  if (bearer) {
-    const token = bearer();
-    if (typeof token !== 'string' || !token.startsWith(ORG_TOKEN_PREFIX)) return;
-  }
+export function assertOrganizationServerForOrgToken(what: string, bearer: string | null | undefined): void {
+  if (bearer === null) return;
+  if (typeof bearer === 'string' && !bearer.startsWith(ORG_TOKEN_PREFIX)) return;
   assertOrganizationServer(what);
 }
