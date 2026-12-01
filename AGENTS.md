@@ -30,13 +30,16 @@ directly. So, before adding a wrapper:
   moved: a change after `dev/vX.Y.Z` shipped is a new version (operator, 2026-09-28). The per-release default origin
   (`src/default-origin.ts`) is unaffected: the operator chose to keep it.
 
-**18.42.0: the open fleet sessions listed, recorded voxel edits counted and removed, and a lost
-refresh sent again (2026-12-01, branch `feat/fleet-session-list-and-stored-edits`).** It wraps
-what Application API v2.95.0 adds and needs v2.95.0 (the floor rose: below). `schema.gql` is
-cks-game-api's at b878c0f6 (`feat/stored-edits-delete`, six commits past `dev/v2.94.0`), by
-`schema:sync:local`; **sync it again from the commit v2.95.0 is tagged at before the release
-tag**, and expect no change. The sync also brought the descriptions and
-`newOrganizationGraceDays` of v2.91.0's card requirement, which the SDK selects nowhere.
+**18.42.0: the open fleet sessions listed, recorded voxel edits counted and removed, a lost
+refresh sent again, a request path that re-discovers, and the address a refresh answers
+(2026-12-01, branch `feat/fleet-session-list-and-stored-edits`).** It wraps what Application
+API v2.95.0 adds and needs v2.95.0 for the fields it selects (the floor rose: below); using
+the address a refresh answers is a rule made for v2.95.1. `schema.gql` is cks-game-api's at
+d28a6178 (`feat/refresh-stays-put`, two commits past `dev/v2.95.0`: two descriptions,
+`refreshAppToken` and `FleetSessionInfo.refreshedAt`), by `schema:sync:local`; **sync it
+again from the commit v2.95.1 is tagged at before the release tag**, and expect no change.
+The sync also brought the descriptions and `newOrganizationGraceDays` of v2.91.0's card
+requirement, which the SDK selects nowhere.
 
 - **`fleetSessions.list(orgId, { appId? })`** wraps `fleetSessions`: the organization's open
   sessions as `FleetSessionListing` (`gameTokenId`, `appId`, `orgTokenId`, `maxPlayers`,
@@ -49,10 +52,15 @@ tag**, and expect no change. The sync also brought the descriptions and
   have kept an admin's page from them. `assertOrganizationServerForOrgToken(what, bearer)`
   (`src/server-only.ts`) refuses only when the bearer is an org token (`cko_`) and the
   runtime is not a server's; with a session, or no token, the request goes and the
-  Application API decides. `FleetSessionsAPI` takes the bearer's reader as its second
-  constructor argument (`CrowdyClient` passes `session.getToken`); built without it, both
-  calls assert a server as before. **`open` and `refresh` take an org token and nothing else:
-  they keep `assertOrganizationServer`.** A new call that takes an org token only uses
+  Application API decides. **The bearer is read from the transport that sends the request:**
+  `GraphQLClient.bearer()` returns its session's token, the one `attempt` puts on the
+  request, and `FleetSessionsAPI` asks it. The branch's first build took a reader as a
+  second constructor argument, and the security review found a hand-built instance could
+  give one that disagreed with the transport and so send an org token from a page
+  (medium); there is no such argument now. A transport that has no `bearer()` (a stub, a
+  transport of the caller's own) could not say, and both calls then assert a server.
+  **`open` and `refresh` take an org token and nothing else: they keep
+  `assertOrganizationServer`.** A new call that takes an org token only uses
   `assertOrganizationServer`; one that also takes a session uses the other. The operator's
   path of both fields (a Crowded Kingdoms operator may list and close) is the API's and is
   not described in the SDK; neither description trips `sdk-audience.test.mjs`.
@@ -71,7 +79,9 @@ tag**, and expect no change. The sync also brought the descriptions and
   `deleteUntilComplete` calls `delete` with the same input until `complete` or `maxCalls`
   (`VOXEL_UPDATES_DELETE_MAX_CALLS`, 40), sums `edits` as BigInt and `chunks` as a plain sum
   (a chunk two calls removed from is counted twice, and the JSDoc says so), and throws a
-  failed call's error. Both fields take `manage_apps` with an app token, on the game plane,
+  failed call's error. It copies its input once, before the first call, and freezes the
+  copy (the security review, low: a caller that changed `dryRun` on its own object while
+  the loop ran would have turned a preview into a removal). Both fields take `manage_apps` with an app token, on the game plane,
   as `rollback` does. `listByDistance`'s JSDoc carries the schema's new words on `since`
   (the newest `createdAt` less a few seconds; a removed or replaced edit is not reported).
 - **`portal.refresh` sends a refresh again when no answer came, and it is the one mutation the
@@ -89,7 +99,13 @@ tag**, and expect no change. The sync also brought the descriptions and
   resend would refresh a token the call was never about). A refusal of the resend is thrown
   as it is: past the minute that is `UNAUTHENTICATED`, which tells the game to sign in
   again. Nothing is stored until an answer arrives, so the caller's own later `refresh()`
-  still carries the old token. `refreshGameplayToken` calls `portal.refresh` and so gets
+  still carries the old token. **Every send of one refresh goes to one endpoint** (the
+  security review, low): `refresh` reads `api.getEndpoint()` once and names it on each send
+  (`GraphQLRequestOptions.endpoint`), so a resend, which carries the old token, goes where
+  the first send went whatever moved the client meanwhile. A `WRONG_DATACENTER` refusal is
+  still followed once inside a send; a resend after that goes to the first address again
+  and is refused the same way, which is the refusal the caller then gets (two datacenters
+  and a lost answer at once: left as it is). `refreshGameplayToken` calls `portal.refresh` and so gets
   it. **`FleetSession` refreshes no player's token** (it never calls the API): a game server
   does that with a client of its own for each player, or its own HTTP client, and the
   README tells it to send a lost refresh again. `src/domains/portal.ts` is a code owner's
@@ -102,21 +118,96 @@ tag**, and expect no change. The sync also brought the descriptions and
     the refusal names. Re-discovery asks `gameClientBootstrap`, never for a realtime server,
     and `FleetSession` calls nothing. The wait is the caller's: `retryWaitMs(platformBusyOf(
     err).retryAfterMs)`. The method's JSDoc and the README say so now.
-  - *A client that only makes requests does not re-discover (MC-42).* **The gap is here and
-    is not fixed.** `GraphQLClient` (`src/client.ts`) counts nothing: only
-    `SubscriptionManager.connectFailures` (three, `rediscoverAfterFailures`) starts
-    `rediscoverEndpoint`, and only a subscription makes those. And re-discovery does not
-    avoid the address that failed: `createBootstrapRediscover` returns what the shared
-    origin answers, and `rediscoverEndpoint` stays where it is when that is the same URL
-    (it asks again at each further failure). A fix needs a count of unanswered requests in
-    `GraphQLClient`, a hook to the client's `rediscover`, and the app id, which a client
-    with no subscription does not hold (`createBootstrapRediscover` returns null without
-    one): a design to settle with CrowdyCPP's, so it was left. The README's direct-connect
-    section says what such a client does meanwhile (`client.graphql.setEndpoint`).
+  - *A client that only makes requests does not re-discover (MC-42).* The gap was here,
+    and it is closed: the next bullet.
   - *A new connection for each call (MC-44).* Not here. Every request goes through the
     global `fetch` (or the `fetch` the caller configured), which keeps its own connection
     pool in Node and in a browser; the SDK makes no agent, dispatcher or socket of its own
     for HTTP.
+- **The request path re-discovers (MC-42), CrowdyCPP 0.96.0's design.**
+  - **The count.** `GraphQLClient` (`src/client.ts`) counts requests in a row that got no
+    answer from the endpoint in use and tells `setUnreachableHandler(afterFailures,
+    handler)` at the count. **No answer is `gotNoAnswer`, the refresh resend's rule:** a
+    network failure, a timeout, or a 502, 503 or 504 with no GraphQL errors. CrowdyCPP
+    0.96.0 counts network failures and timeouts only and CrowdyPy's branch counts the
+    gateway statuses too; this SDK took CrowdyPy's, so that one rule serves both places
+    (the operator aligns the other two). Any other outcome starts the count again; the
+    caller's own abort and a request sent to an endpoint the client has since left count
+    for nothing; `setEndpoint` starts it again. The request that reaches the count awaits
+    the handler and then rejects as it would have: nothing is sent again. While the
+    handler runs no failure is counted, so requests failing together ask once. There is
+    no REST path through the client's endpoint to count (the Studio agent's model endpoint
+    has its own base and its own `fetch`).
+  - **The handler** is `CrowdyClient`'s, set only when the client can re-discover
+    (`realtime.discoveryUrl` or `realtime.rediscover`) and
+    `realtime.rediscoverAfterFailures` (3) is 1 or more: 0 switches the requests' count
+    off and leaves the realtime connection's as it was.
+  - **The app** is `activeAppId()`: the realtime subscription's (`RealtimeClient.appId()`),
+    else the last app token the client stored (`PortalAPI`'s listener, its fifth
+    constructor argument, told by `exchangeCode`, `refresh`, `adoptAppToken`,
+    `exchangeManagedPlayerAssertion` and `signInWithMinecraft`), else `config.appId`.
+    **Not `mintAppToken`:** an identity client mints for many apps and plays none. A client
+    that knows no app warns once (`warnedNoAppId`) and stays.
+  - **One decision for every trigger** (`decideRediscovery`): the request path, the public
+    `rediscoverEndpoint({ appId?, unreachable? })` and the realtime connection's own
+    triggers (the wrapper `CrowdyClient` gives `SubscriptionManager`). It remembers what
+    could not be reached (`UnreachableAddresses`, `src/unreachable-addresses.ts`: 8
+    addresses, 5 minutes, keyed by `addressKey`, host and non-default port), counts the
+    address in use as one of them for the request path and the public call (not for the
+    realtime triggers: a draining instance still answers), asks once at a time (`ask`
+    shares an answer in flight), and then: an answer that names a reachable other address
+    is followed; one that names the address in use is no move; one that names a remembered
+    address sends the client to `discoveryUrl` itself; with no way out it logs "nowhere
+    else". The default question forgets `discoveryUrl` when it is answered.
+  - **The move** drops the balancer's affinity cookie (it names the instance the client
+    leaves), sets the GraphQL endpoint and calls `realtime.moveToDatacenter` with
+    `reopen: true`, so a live GraphQL subscription follows at once: its sends go over HTTP
+    to the instance the requests are on.
+  - **The estate rule now bounds the shared origin's answer** (`isSameEstate`, the relay
+    directive's rule), on the request path and, new, on the realtime connection's
+    re-discovery through `discoveryUrl`, which followed any answer before. A caller's own
+    `realtime.rediscover` is the caller's word and is not bounded. The fall back to
+    `discoveryUrl` is bounded too.
+  - **The question ends:** `createBootstrapRediscover` aborts after
+    `REDISCOVER_PROBE_TIMEOUT_MS` (10 s, or the client's `timeout` when shorter) and goes
+    through `config.fetch`. Before, it had no timeout and used the global `fetch` whatever
+    the client was given.
+  - Tests: `test/unit/request-path-rediscovery.test.mjs`.
+- **The client uses the address a refresh answers (Application API v2.95.1).** From v2.95.1
+  a refresh is answered with the instance that answered it while that instance stays in
+  service, so the answer's `applicationApiUrl` differs from the endpoint in use only when
+  the instance is leaving or the client came through the shared origin. `APP_TOKEN_FIELDS`
+  already selected `applicationApiUrl` and `applicationApiWsUrl` (and the deprecated
+  `gameApi*` as aliases of them), on both refresh documents. `CrowdyClient.onAppToken`
+  (the portal listener, called before the token is stored) compares by `addressKey` and
+  then:
+  - **Requests and the realtime connection move together or not at all.** A
+    GraphQL-transport session's sends go over HTTP to the instance its subscription is on
+    (the UDP proxy session is that instance's); a relay that falls back opens that
+    subscription where the realtime URL points; and the realtime client's "already there"
+    checks compare one URL. So requests on one instance and a live connection on another
+    do break what the SDK assumes, and the rule is the simple one:
+    `RealtimeClient.followEndpoint(wsUrl)` takes the address only while no connection is
+    wanted (`desired` false), dropping a closed relay object so the next open builds one
+    there, and when it answers false the requests stay too.
+  - **A live connection is moved by the instance's own word** (`SERVER_DRAINING`, a relay's
+    reconnect directive), as before, which brings the requests along. A token change
+    already reopens a live connection where it was; the refresh adds no close of its own.
+  - **`refreshGameplayToken` on the binary relay follows the answer:** it closes the relay
+    before the refresh (`udp.disconnect`), so nothing is wanted when the answer comes, and
+    `udp.connect` opens the relay at the new address. On the GraphQL transport the
+    subscription stays wanted through the rotation, so nothing moves.
+  - **Not followed:** an address in `UnreachableAddresses`, one outside the estate, an
+    empty one, and anything when `followRefreshAddress: false` (for a page whose content
+    policy names only the shared origin: without it such a page would be moved to an
+    address it may not call, fail three requests, and come back through re-discovery, at
+    every refresh).
+  - **No version check.** Before v2.95.1 a refresh names another instance in service most
+    of the time, so a request-only client changes instance at each refresh; each serves
+    the app. The API's own note says an SDK that followed the old answers would have
+    gathered request-only clients on the instance with the fewest clients: ship this to a
+    tier after its v2.95.1.
+  - Tests: `test/unit/refresh-address.test.mjs`.
 - **Public copy.** The new README and MIGRATION text prints no number Crowded Kingdoms can
   set for an organization: the fleet section's "at most 512 sessions, 256 players" became
   "`managedPlayers.settings` reports the numbers", and the two JSDoc lines that printed 512
@@ -126,15 +217,28 @@ tag**, and expect no change. The sync also brought the descriptions and
   (`keepalivesRefused`, `genericError`'s `keepalive`) stay, and the prose is a sweep of its
   own with a heading anchor that MIGRATION.md links to.
 - **Tests:** `test/unit/fleet-sessions-api.test.mjs` (the list, an admin's close, a page with
-  a session and with an org token, `fleetSessionsOpen`), `test/unit/stored-edits.test.mjs`,
-  `test/unit/refresh-lost-answer.test.mjs`; `org-token-server-only.test.mjs` and
-  `client-surface.test.mjs` name the new calls. No live suite was run: the fleet live suite
-  (`test/e2e/fleet-sessions.test.mjs`) has no step for the list or an admin's close yet.
-- **To publish:** open the pull request into `dev` with the security review in its body,
-  merge it, and tag the merge commit `dev/v18.42.0` (`18.42.0-dev.1` on `@dev`) once
-  Application API v2.95.0 is on the dev tier; test and prod follow their Application API
-  with `promote.mjs` and their own tags. CrowdyCPP and CrowdyPy carry the same calls: keep
-  the cases the same when one side changes.
+  a session and with an org token, the guard on the transport's bearer,
+  `fleetSessionsOpen`), `test/unit/stored-edits.test.mjs`,
+  `test/unit/refresh-lost-answer.test.mjs`, `test/unit/request-path-rediscovery.test.mjs`,
+  `test/unit/refresh-address.test.mjs`; `org-token-server-only.test.mjs` and
+  `client-surface.test.mjs` name the new calls. A stub that stands in for the transport of
+  `PortalAPI` needs `getEndpoint` and its session `getToken` (two older tests gained them).
+  **`media-speakers.test.mjs` failed now and then under load** (reproduced on purpose: 1 run
+  in 120, then 2 in 300 for its other case): two speaker frames are signed at the same
+  time and either reaches the socket first, and both cases waited a fixed 20 ms for the
+  signing. The test now compares the two kinds in one order and waits for the frames; 300
+  loaded runs passed. The relay was not changed: the order of the two frames means nothing
+  on the wire. No live suite was run: the fleet live suite
+  (`test/e2e/fleet-sessions.test.mjs`) has no step for the list or an admin's close yet,
+  and nothing live has exercised the request path's re-discovery or a refresh's address.
+- **To publish:** open the pull request into `dev` with the security review in its body
+  (the review of 2026-12-01 found one medium and two lows, all fixed above; the changes
+  made since, in `src/domains/portal.ts`, `src/client.ts` and `src/crowdy-client.ts`,
+  want a second pass), merge it, and tag the merge commit `dev/v18.42.0` (`18.42.0-dev.1`
+  on `@dev`) once Application API v2.95.1 is on the dev tier (v2.95.0 is the floor of the
+  selected fields; the refresh's address is meant for v2.95.1); test and prod follow their
+  Application API with `promote.mjs` and their own tags. CrowdyCPP and CrowdyPy carry the
+  same calls: keep the cases the same when one side changes.
 
 **18.41.0: a player's client checks what it receives; Application API v2.90.0; a refused
 keepalive (2026-11-27, #367 and the release pass on `release/18.41.0`).** It needs Application
