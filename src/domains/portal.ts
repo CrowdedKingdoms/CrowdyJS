@@ -45,6 +45,7 @@ import type { SessionStore } from '../session.js';
 import { generatePkcePair, generateState } from '../pkce.js';
 import type { EmbeddedHost } from './embedded-host.js';
 import type { AppPauseReason } from '../errors.js';
+import { gotNoAnswer } from '../dropped-read.js';
 
 /**
  * An app's runtime gate as a player's client may read it. Any `status` but
@@ -254,6 +255,12 @@ const SignInWithMinecraftDocument = parse(
 
 /** What every org token starts with: an organization's server credential, never a device's. */
 const ORG_TOKEN_PREFIX = 'cko_';
+
+/**
+ * How long {@link PortalAPI.refresh} waits before it sends a refresh again after one that
+ * got no answer, in milliseconds: one entry for each resend, so two resends at most.
+ */
+export const APP_TOKEN_REFRESH_RESEND_WAITS_MS: readonly number[] = [500, 2_000];
 
 export interface PortalConsentState {
   appId: string;
@@ -572,6 +579,20 @@ export class PortalAPI {
    * TTL) and store it. Call before expiry to keep playing without bouncing
    * through the Overworld. Requires the current app token on this session.
    *
+   * **A refresh whose answer never arrives is sent again** (18.42.0, Application
+   * API v2.95.0). After a refresh the old token stays valid for one minute, or
+   * until its own expiry if that is sooner, and a refresh sent again with the
+   * old token in that minute answers the same new token. So when a refresh gets
+   * no answer (a network failure, a timeout, or a gateway's 502, 503 or 504),
+   * this method sends it again with the token it still holds, up to twice, 0.5
+   * and 2 seconds apart, and then throws the last failure. A refusal is an
+   * answer and is never sent again. If every send fails, the token on this
+   * session is unchanged: you may call `refresh()` again yourself within the
+   * minute and get the same new token. After the minute the old token is
+   * refused and the player signs in again. Signing out with either token ends
+   * both. An Application API older than v2.95.0 ends the old token at once, so
+   * there a resend after a lost answer is refused.
+   *
    * Refused with `LEGAL_ACCEPTANCE_REQUIRED` ({@link isLegalAcceptanceRequiredError})
    * when the player's stored consents are missing or a required document has a
    * new version (ck-api v2.35.0). Retrying cannot succeed: send a browser player
@@ -586,11 +607,30 @@ export class PortalAPI {
     // `currentServer` the API installs the NEW token on that server and answers
     // `authorizedServer`; the caller keeps its socket when it is set and places again
     // when it is null. Browser clients (UDP proxy) omit it and nothing changes.
-    const data = currentServer
-      ? await this.api.request(RefreshAppTokenOnServerDocument, { currentServer })
-      : await this.api.request(RefreshAppTokenDocument, {});
-    this.session.setToken(data.refreshAppToken.token);
-    return data.refreshAppToken;
+    //
+    // SENT AGAIN WHEN NO ANSWER CAME. Until Application API v2.95.0 the old token ended the
+    // moment the new one existed, so a refresh whose answer was lost could not be sent
+    // again: the resend was refused, and the SDK sent every mutation once. From v2.95.0 the
+    // old token lives one more minute and a refresh with it answers the same new token, so
+    // a resend with the token still held is safe. Only for no answer at all (`gotNoAnswer`):
+    // a refusal is the API's answer, and sending it again would only repeat it. Not sent
+    // again if the session's token changed while it waited (a sign-out, another sign-in):
+    // the resend would refresh a token this call was never about.
+    const held = this.session.getToken();
+    for (let resends = 0; ; resends += 1) {
+      try {
+        const data = currentServer
+          ? await this.api.request(RefreshAppTokenOnServerDocument, { currentServer })
+          : await this.api.request(RefreshAppTokenDocument, {});
+        this.session.setToken(data.refreshAppToken.token);
+        return data.refreshAppToken;
+      } catch (error) {
+        if (resends >= APP_TOKEN_REFRESH_RESEND_WAITS_MS.length || !gotNoAnswer(error)) throw error;
+        const waitMs = APP_TOKEN_REFRESH_RESEND_WAITS_MS[resends];
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        if (this.session.getToken() !== held) throw error;
+      }
+    }
   }
 
   // ----- Org-managed players ---------------------------------------------------

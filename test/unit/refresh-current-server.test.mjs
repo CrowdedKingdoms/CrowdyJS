@@ -58,7 +58,8 @@ test('PortalAPI.refresh routes by whether a server was named', async () => {
     },
   };
   const tokens = [];
-  const session = { setToken: (t) => tokens.push(t) };
+  // `refresh` reads the token it holds (18.42.0: a resend goes only with that same token).
+  const session = { setToken: (t) => tokens.push(t), getToken: () => tokens.at(-1) ?? 't1' };
   const portal = new PortalAPI(api, session);
 
   const kept = await portal.refresh({ ip4: '10.0.0.5', clientPort: 9091 });

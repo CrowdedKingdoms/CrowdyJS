@@ -602,6 +602,9 @@ export class CrowdyClient {
    *   is aborted and the old token remains active.
    * - If refresh rejects, the old token remains active (the old proxy has
    *   already closed and can be opened again with {@link UdpAPI.connect}).
+   *   A refresh that got no answer has been sent again by then
+   *   ({@link PortalAPI.refresh}); calling this again within a minute still
+   *   answers the same new token (Application API v2.95.0).
    * - If opening the new proxy rejects, the fresh token remains active. Surface
    *   the error and retry {@link UdpAPI.connect}; do not repeat the rotation
    *   merely to retry that connection.
