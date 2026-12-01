@@ -49,9 +49,16 @@ export class ServerStatusAPI {
    * `ip4` + `clientPort`. Browser clients should instead use the UDP proxy
    * (`client.udp` / `udpNotifications`) and do not need this.
    *
+   * The SDK asks once. It asks again by itself only after `WRONG_DATACENTER`,
+   * once, at the endpoint that refusal names. When the platform is busy the
+   * call is refused `PLATFORM_BUSY` with a wait
+   * (`platformBusyOf(error).retryAfterMs`), and the SDK does not ask again:
+   * wait `retryWaitMs` of it (the hint, 30 seconds at most) before you do, and
+   * ask from one place only, so no second path asks during the wait.
+   *
    * @returns A {@link ServerStatus} describing the selected UDP server.
    * @throws {CrowdyGraphQLError} `UNAUTHENTICATED` if no valid game token is
-   *   present.
+   *   present, or `PLATFORM_BUSY` with `retryAfterMs`.
    */
   async serverWithLeastClients(): Promise<ServerWithLeastClientsQuery['serverWithLeastClients']> {
     const data = await this.gql.request(ServerWithLeastClientsDocument, undefined);
