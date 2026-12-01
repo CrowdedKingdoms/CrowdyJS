@@ -35,9 +35,10 @@ refresh sent again, a request path that re-discovers, and the address a refresh 
 (2026-12-01, branch `feat/fleet-session-list-and-stored-edits`).** It wraps what Application
 API v2.95.0 adds and needs v2.95.0 for the fields it selects (the floor rose: below); using
 the address a refresh answers is a rule made for v2.95.1. `schema.gql` is cks-game-api's at
-d28a6178 (`feat/refresh-stays-put`, two commits past `dev/v2.95.0`: two descriptions,
-`refreshAppToken` and `FleetSessionInfo.refreshedAt`), by `schema:sync:local`; **sync it
-again from the commit v2.95.1 is tagged at before the release tag**, and expect no change.
+`dev/v2.95.1` (74d169b0, on dev since 2026-12-01): synced from `origin/dev` with
+`git -C ../cks-game-api show origin/dev:schema.gql` into a file and
+`npm run schema:sync:paths -- --schema <file>`, because that checkout sat on a feature
+branch; it changed nothing against the copy taken from `feat/refresh-stays-put` (d28a6178).
 The sync also brought the descriptions and `newOrganizationGraceDays` of v2.91.0's card
 requirement, which the SDK selects nowhere.
 
@@ -163,11 +164,11 @@ requirement, which the SDK selects nowhere.
     leaves), sets the GraphQL endpoint and calls `realtime.moveToDatacenter` with
     `reopen: true`, so a live GraphQL subscription follows at once: its sends go over HTTP
     to the instance the requests are on.
-  - **The estate rule now bounds the shared origin's answer** (`isSameEstate`, the relay
-    directive's rule), on the request path and, new, on the realtime connection's
-    re-discovery through `discoveryUrl`, which followed any answer before. A caller's own
-    `realtime.rediscover` is the caller's word and is not bounded. The fall back to
-    `discoveryUrl` is bounded too.
+  - **The shared origin's answer is followed by the one rule** (`whyNotFollow`, below), on
+    the request path and, new, on the realtime connection's re-discovery through
+    `discoveryUrl`, which followed any answer before. A caller's own `realtime.rediscover`
+    is the caller's word and is not asked about. The fall back to `discoveryUrl` is asked
+    about too.
   - **The question ends:** `createBootstrapRediscover` aborts after
     `REDISCOVER_PROBE_TIMEOUT_MS` (10 s, or the client's `timeout` when shorter) and goes
     through `config.fetch`. Before, it had no timeout and used the global `fetch` whatever
@@ -197,8 +198,9 @@ requirement, which the SDK selects nowhere.
     before the refresh (`udp.disconnect`), so nothing is wanted when the answer comes, and
     `udp.connect` opens the relay at the new address. On the GraphQL transport the
     subscription stays wanted through the rotation, so nothing moves.
-  - **Not followed:** an address in `UnreachableAddresses`, one outside the estate, an
-    empty one, and anything when `followRefreshAddress: false` (for a page whose content
+  - **Not followed:** an address in `UnreachableAddresses`, one that fails `whyNotFollow`
+    (the requests' address or the WebSocket's), an empty one, and anything when
+    `followRefreshAddress: false` (for a page whose content
     policy names only the shared origin: without it such a page would be moved to an
     address it may not call, fail three requests, and come back through re-discovery, at
     every refresh).
@@ -208,6 +210,39 @@ requirement, which the SDK selects nowhere.
     gathered request-only clients on the instance with the fewest clients: ship this to a
     tier after its v2.95.1.
   - Tests: `test/unit/refresh-address.test.mjs`.
+- **One rule for every address a server names: `whyNotFollow(current, candidate)` in
+  `src/estate.ts`** (the second security review, 2026-12-01: one medium, two lows).
+  `mayFollow(current, candidate)` is `whyNotFollow(...) === null`, and `isSameEstate` lives
+  there now (`binary-relay.ts` re-exports it, and `exec.ts` still imports it from there).
+  None of the three is exported from the package. The rule, in order: both are absolute
+  URLs; the candidate is `http`, `https`, `ws` or `wss`; **the estate rule**
+  (`isSameEstate`); **the IP rule**, inside `isSameEstate` (when either host is an IPv4
+  literal or a bracketed IPv6 one the hosts must be equal: `203.0.113.1` and
+  `192.168.113.1` shared the "site" `113.1`); **the scheme rule** (from `https` or `wss`
+  only to `https` or `wss`; `http` to `http` stays allowed for local development, and an
+  upgrade is always allowed). The answer is a phrase for the log that names no URL.
+  **Every path that follows a server-named address asks it, for the requests' address and
+  the WebSocket's:**
+  - `WRONG_DATACENTER` over HTTP, in `GraphQLClient.query` before the handler is called, so
+    a bare client with a handler of its own is covered: not followed, **no retry, the
+    refusal thrown as it is**, one warning for each client (`warnedMoveNotFollowed`).
+    Judged against the endpoint the refused request was sent to. Until this, a refusal
+    moved requests and the WebSocket wherever its `extensions` said (the medium).
+  - `WRONG_DATACENTER` on the websocket (a subscription's errors and a websocket
+    mutation's), in `RealtimeClient.applyDatacenterRedirect`: it answers false, so the
+    refusal is reported as the failure it is; one warning.
+  - The relay's reconnect directive (`handleReconnectDirective`): both of its addresses.
+    Before, only the WebSocket address was checked and `onEndpointMove` took the requests
+    to the HTTP one unchecked.
+  - The shared origin's re-discovery answer and the fall back to `discoveryUrl`
+    (`decideRediscovery`), and a refresh's address (`onAppToken`).
+  **Not asked about:** what the caller's own code names (a `realtime.rediscover` callback,
+  `setEndpoint`). **A new path that moves
+  a client on a server's word calls `whyNotFollow` first; do not compare hosts by hand.**
+  `exec.ts`'s `execGatewayRefusal` has its own, stricter check for the gateway that
+  carries a connect token in its URL, and was left as it is. Tests:
+  `test/unit/may-follow.test.mjs` (the rule, then each path refusing by it);
+  `reconnect-directive.test.mjs` still holds the look-alike cases.
 - **Public copy.** The new README and MIGRATION text prints no number Crowded Kingdoms can
   set for an organization: the fleet section's "at most 512 sessions, 256 players" became
   "`managedPlayers.settings` reports the numbers", and the two JSDoc lines that printed 512
@@ -220,7 +255,8 @@ requirement, which the SDK selects nowhere.
   a session and with an org token, the guard on the transport's bearer,
   `fleetSessionsOpen`), `test/unit/stored-edits.test.mjs`,
   `test/unit/refresh-lost-answer.test.mjs`, `test/unit/request-path-rediscovery.test.mjs`,
-  `test/unit/refresh-address.test.mjs`; `org-token-server-only.test.mjs` and
+  `test/unit/refresh-address.test.mjs`, `test/unit/may-follow.test.mjs`;
+  `org-token-server-only.test.mjs` and
   `client-surface.test.mjs` name the new calls. A stub that stands in for the transport of
   `PortalAPI` needs `getEndpoint` and its session `getToken` (two older tests gained them).
   **`media-speakers.test.mjs` failed now and then under load** (reproduced on purpose: 1 run
@@ -231,10 +267,11 @@ requirement, which the SDK selects nowhere.
   on the wire. No live suite was run: the fleet live suite
   (`test/e2e/fleet-sessions.test.mjs`) has no step for the list or an admin's close yet,
   and nothing live has exercised the request path's re-discovery or a refresh's address.
-- **To publish:** open the pull request into `dev` with the security review in its body
-  (the review of 2026-12-01 found one medium and two lows, all fixed above; the changes
-  made since, in `src/domains/portal.ts`, `src/client.ts` and `src/crowdy-client.ts`,
-  want a second pass), merge it, and tag the merge commit `dev/v18.42.0` (`18.42.0-dev.1`
+- **To publish:** open the pull request into `dev` with the security reviews in its body
+  (2026-12-01: the first found one medium and two lows, the second confirmed those fixes
+  and found one medium and two lows of its own, all fixed above; `src/estate.ts`,
+  `src/client.ts`, `src/realtime.ts`, `src/binary-relay.ts` and `src/crowdy-client.ts`
+  changed after the second), merge it, and tag the merge commit `dev/v18.42.0` (`18.42.0-dev.1`
   on `@dev`) once Application API v2.95.1 is on the dev tier (v2.95.0 is the floor of the
   selected fields; the refresh's address is meant for v2.95.1); test and prod follow their
   Application API with `promote.mjs` and their own tags. CrowdyCPP and CrowdyPy carry the
