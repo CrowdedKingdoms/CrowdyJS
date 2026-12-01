@@ -28,10 +28,13 @@ import {
   CROWDY_DEFAULT_WS_ORIGIN,
 } from './default-origin.js';
 import { LbCookieStore } from './lb-cookie-store.js';
-import { createBootstrapRediscover } from './bootstrap-rediscover.js';
+import { createBootstrapRediscover, REDISCOVER_PROBE_TIMEOUT_MS } from './bootstrap-rediscover.js';
+import { whyNotFollow } from './estate.js';
+import { UnreachableAddresses, addressKey } from './unreachable-addresses.js';
 import { RealtimeMetrics } from './metrics.js';
 import { SubscriptionManager } from './subscriptions.js';
 import type { CrowdyLogger } from './logger.js';
+import { silentLogger } from './logger.js';
 import type { TokenStore } from './session.js';
 import { CrowdyProtocolError } from './errors.js';
 import { WorldClient } from './world.js';
@@ -82,6 +85,29 @@ import { PlayerWalletAPI } from './domains/playerWallet.js';
 import { MarketplaceAPI } from './domains/marketplace.js';
 import { DiscoveryDomain } from './domains/discovery.js';
 
+/**
+ * What {@link CrowdyClient.rediscoverEndpoint} did.
+ */
+export interface RediscoverResult {
+  /** The client moved: its requests and its realtime connection go to `endpoint`. */
+  moved: boolean;
+  /** The GraphQL endpoint in use when the call returned, moved or not. */
+  endpoint: string;
+  /**
+   * `endpoint` is on the shared origin (`realtime.discoveryUrl`) and on no instance's own
+   * address. True after a move to it, and for a client that was there all along.
+   */
+  onSharedOrigin: boolean;
+  /**
+   * The client asked and had nowhere else to go: re-discovery is not configured, the client
+   * knows no app to ask about, the shared origin gave no answer, the answer named the
+   * address in use, or it named only addresses the client could not reach and the shared
+   * origin was no way out (not configured, outside the estate, unreachable itself, or where
+   * the client already is).
+   */
+  nowhereElse: boolean;
+}
+
 export interface CrowdyClientConfig {
   // ----- API endpoint (identity AND gameplay; there is only one) -----
   /**
@@ -103,6 +129,24 @@ export interface CrowdyClientConfig {
   wsEndpoint?: string;
 
   // ----- Common -----
+  /**
+   * The app this client plays (BigInt as a decimal string), for a client that only makes
+   * requests. Re-discovery asks the shared origin where an app is served, and a client
+   * learns its app from its realtime subscription or from an app token it stores
+   * (`portal.exchangeCode`, `refresh`, `adoptAppToken`, `exchangeManagedPlayerAssertion`,
+   * `signInWithMinecraft`). Set this when the client has neither yet: one you gave a
+   * minted token with `setToken`.
+   */
+  appId?: string;
+  /**
+   * Whether the client uses the address a token refresh answers (default `true`). From
+   * Application API v2.95.1 a refresh is answered with the address of the instance that
+   * answered it while that instance stays in service, so the address changes only when the
+   * instance is leaving or the client called through the shared origin. Set `false` to stay
+   * on the endpoint you configured, for example in a page whose content policy names only
+   * the shared origin.
+   */
+  followRefreshAddress?: boolean;
   /** Per-request HTTP timeout in milliseconds. */
   timeout?: number;
   /**
@@ -194,8 +238,13 @@ export interface CrowdyClientConfig {
      * {@link createMintRediscover} when you hold an identity client and would
      * rather re-mint than reuse a token that may be near expiry.
      *
-     * It receives the appId the realtime session is subscribed to, so one
-     * implementation can serve a client that switches apps.
+     * It receives the app the client plays ({@link CrowdyClient.activeAppId}: the
+     * realtime subscription's, else the last stored app token's, else `appId` of
+     * the configuration), so one implementation can serve a client that switches
+     * apps. Since 18.42.0 it is asked for requests too: after
+     * `rediscoverAfterFailures` requests in a row got no answer, and by
+     * {@link CrowdyClient.rediscoverEndpoint}. An answer that names an `httpUrl`
+     * moves requests and the realtime connection together.
      */
     rediscover?: (appId: string | null) => Promise<{
       httpUrl?: string | null;
@@ -210,9 +259,18 @@ export interface CrowdyClientConfig {
      *
      * Must be the LOAD BALANCER, not an instance hostname — a discovery URL
      * that dies with the instance it is meant to replace is worse than none.
+     *
+     * Since 18.42.0 it is also where the client goes when the answer names an
+     * address the client could not reach: the shared origin has just answered,
+     * so requests go through it until something moves the client again.
      */
     discoveryUrl?: string;
-    /** Consecutive failures before re-discovering. Defaults to 3. */
+    /**
+     * Failures in a row before re-discovering. Defaults to 3. It counts two things, each on
+     * its own: failed realtime connections, and requests that got no answer (a network
+     * failure, a timeout, or a gateway's 502, 503 or 504). 0 switches the requests' count
+     * off.
+     */
     rediscoverAfterFailures?: number;
   };
   /**
@@ -223,8 +281,35 @@ export interface CrowdyClientConfig {
   lbCookieStore?: LbCookieStore;
 }
 
+/** An answer to "where is this app served": the caller's callback's, or the shared origin's. */
+type RediscoverAnswer = { httpUrl?: string | null; wsUrl?: string | null } | null;
+
+/** Where a re-discovery says the client should go, or nowhere. */
+interface RediscoverDecision {
+  target: { httpUrl: string; endpoint: string; wsUrl: string | null; shared: boolean } | null;
+  /** The caller's callback named a WebSocket URL and no API origin. */
+  wsOnly?: string;
+}
+
 export class CrowdyClient {
   private gameplayTokenRefresh: Promise<AppTokenResponse> | null = null;
+  private readonly logger: CrowdyLogger;
+  /** Asks where an app is served: the caller's `realtime.rediscover`, or the shared origin. */
+  private readonly rediscoverFn: ((appId: string | null) => Promise<RediscoverAnswer>) | null;
+  /** The caller supplied `realtime.rediscover`: its answers are the caller's own word. */
+  private readonly callerRediscovers: boolean;
+  /** The shared origin (`realtime.discoveryUrl`), or null. */
+  private readonly sharedOrigin: string | null;
+  private readonly configuredAppId: string | null;
+  private readonly followsRefreshAddress: boolean;
+  /** The app of the last app token this client stored. */
+  private tokenAppId: string | null = null;
+  /** The addresses this client could not reach lately. */
+  private readonly unreachable = new UnreachableAddresses();
+  private readonly lbCookieStore: LbCookieStore;
+  /** One question to the shared origin at a time: whoever asks meanwhile shares the answer. */
+  private asking: Promise<RediscoverAnswer> | null = null;
+  private warnedNoAppId = false;
 
   /** Shared token state for every request this client makes. */
   readonly session: AuthState;
@@ -287,9 +372,11 @@ export class CrowdyClient {
   /** An organization's own players, signed in by the organization (studio admin). */
   readonly managedPlayers: ManagedPlayersAPI;
   /**
-   * Fleet sessions for the organization's own game servers: open, refresh and close, with
-   * the organization's org token as this client's bearer. For a server the organization
-   * runs: an org token and a fleet token never go into a browser page or a game client.
+   * Fleet sessions for the organization's own game servers: open, refresh, close and list,
+   * with the organization's org token as this client's bearer. For a server the organization
+   * runs: an org token and a fleet token never go into a browser page or a game client. An
+   * organization admin's session (`manage_players`) may `list` the open sessions and `close`
+   * any of them.
    */
   readonly fleetSessions: FleetSessionsAPI;
   /** App access tiers + per-user access grants (studio admin). */
@@ -380,7 +467,11 @@ export class CrowdyClient {
     }
 
     this.session = new AuthState(config.tokenStore);
+    this.logger = config.logger ?? silentLogger;
+    this.configuredAppId = config.appId != null && String(config.appId).trim() ? String(config.appId).trim() : null;
+    this.followsRefreshAddress = config.followRefreshAddress !== false;
     const lbCookieStore = config.lbCookieStore ?? new LbCookieStore();
+    this.lbCookieStore = lbCookieStore;
 
     // THE DEFAULT IS ALL-OR-NOTHING, AND THAT RULE IS LOAD-BEARING.
     //
@@ -438,8 +529,17 @@ export class CrowdyClient {
             discoveryUrl,
             getToken: () => this.session.getToken(),
             logger: config.logger,
+            // The question is asked while a request that got no answer waits for it.
+            timeoutMs:
+              config.timeout && config.timeout > 0 && config.timeout < REDISCOVER_PROBE_TIMEOUT_MS
+                ? config.timeout
+                : REDISCOVER_PROBE_TIMEOUT_MS,
+            ...(config.fetch ? { fetchImpl: config.fetch } : {}),
           })
         : undefined);
+    this.rediscoverFn = rediscover ?? null;
+    this.callerRediscovers = Boolean(explicitRediscover);
+    this.sharedOrigin = discoveryUrl?.trim() || null;
     this.realtime = new SubscriptionManager(
       {
         wsEndpoint:
@@ -462,16 +562,16 @@ export class CrowdyClient {
         },
         ...(rediscover
           ? {
+              // The realtime connection's own triggers (failed connections, a draining
+              // instance, a relay that is unavailable) decide as a request's does, with
+              // the same memory of what could not be reached. The address in use does
+              // not count here: a draining instance still answers.
               rediscover: async (appId: string | null) => {
-                const next = await rediscover(appId);
-                if (!next) return null;
-                if (next.httpUrl) {
-                  this.graphql.setEndpoint(
-                    toGraphqlEndpoint(next.httpUrl, 'graphql') ??
-                      next.httpUrl,
-                  );
-                }
-                return { wsUrl: toGraphqlEndpoint(next.wsUrl ?? undefined, 'graphql') ?? null };
+                const decision = await this.decideRediscovery(appId ?? this.activeAppId(), [], false);
+                if (decision.wsOnly) return { wsUrl: toGraphqlEndpoint(decision.wsOnly, 'graphql') ?? null };
+                if (!decision.target) return null;
+                this.graphql.setEndpoint(decision.target.endpoint);
+                return { wsUrl: decision.target.wsUrl };
               },
             }
           : {}),
@@ -479,6 +579,24 @@ export class CrowdyClient {
       this.session,
       this.metrics,
     );
+
+    // THE REQUEST PATH'S OWN SIGNAL (18.42.0). Until then only the realtime connection
+    // started a re-discovery, and a client that only makes requests has none: when the
+    // instance its endpoint names went away, every request failed until the client was
+    // rebuilt. The endpoint that did not answer is named to the re-discovery, so an
+    // answer that sends the client back to it is not followed.
+    const afterFailures = realtimeConfig.rediscoverAfterFailures ?? 3;
+    if (rediscover && afterFailures >= 1) {
+      this.graphql.setUnreachableHandler(afterFailures, async (gone) => {
+        const appId = this.activeAppId();
+        if (appId || this.callerRediscovers) {
+          this.logger.warn?.(
+            `${gone.failures} requests in a row did not reach ${addressKey(gone.endpoint)} (${gone.lastError}); re-discovering an endpoint`,
+          );
+        }
+        await this.rediscoverFrom(appId, [gone.endpoint], true, 'requests got no answer');
+      });
+    }
 
     // The redirect handler is installed here rather than passed into the
     // transport's constructor because it has to move the REALTIME client too, and
@@ -514,7 +632,9 @@ export class CrowdyClient {
       config.embeddedHost === false
         ? null
         : config.embeddedHost ?? (typeof (globalThis as { window?: unknown }).window !== 'undefined' ? new EmbeddedHost() : null);
-    this.portal = new PortalAPI(this.graphql, this.session, config.pkceStore, this.embeddedHost);
+    this.portal = new PortalAPI(this.graphql, this.session, config.pkceStore, this.embeddedHost, (answer, refreshed) =>
+      this.onAppToken(answer, refreshed),
+    );
     this.hosting = new HostingAPI(this.graphql);
     this.discovery = new DiscoveryDomain(this.graphql);
     this.platform = new PlatformAPI(this.graphql);
@@ -582,6 +702,248 @@ export class CrowdyClient {
   }
 
   /**
+   * The app this client plays, or `null` when it knows none: the app of its realtime
+   * subscription, else the app of the last app token it stored, else `appId` of its
+   * configuration. Re-discovery asks the shared origin about this app.
+   */
+  activeAppId(): string | null {
+    return this.realtime.appId() ?? this.tokenAppId ?? this.configuredAppId;
+  }
+
+  /**
+   * Ask where this client's app is served, saying what you could not reach, and move there.
+   *
+   * The client does this by itself after `realtime.rediscoverAfterFailures` requests in a
+   * row got no answer, and when its realtime connection keeps failing. Call it when your
+   * own code found the endpoint unreachable first: a probe of yours, or a transport you run
+   * beside the client.
+   *
+   * - **The address in use counts as one you could not reach.** So does every URL or host
+   *   in `unreachable`. The client remembers them for five minutes, eight at most.
+   * - **An answer that names another address is followed.** Requests go there from the
+   *   next request on, and the realtime connection reopens there.
+   * - **An answer that names an address you could not reach is not followed.** The client
+   *   moves to the shared origin itself (`realtime.discoveryUrl`), which has just
+   *   answered, and `onSharedOrigin` says so.
+   * - **With nowhere else to go the client stays where it is,** and `nowhereElse` says so.
+   *
+   * It never throws, and it sends no request again. It needs `realtime.discoveryUrl` or
+   * `realtime.rediscover` in the client's configuration, and an app to ask about:
+   * `options.appId`, or {@link activeAppId}.
+   *
+   * @param options - `appId`: the app to ask about. `unreachable`: URLs or hosts you could
+   *   not reach.
+   * @returns A {@link RediscoverResult}: `moved`, the `endpoint` in use now,
+   *   `onSharedOrigin` and `nowhereElse`.
+   */
+  async rediscoverEndpoint(
+    options: { appId?: string; unreachable?: readonly string[] } = {},
+  ): Promise<RediscoverResult> {
+    const unreachable = Array.isArray(options.unreachable)
+      ? options.unreachable.filter((url): url is string => typeof url === 'string')
+      : [];
+    return this.rediscoverFrom(options.appId ?? this.activeAppId(), unreachable, true, 'asked by the application');
+  }
+
+  /** Decide where to go and move there: requests, and the realtime connection with them. */
+  private async rediscoverFrom(
+    appId: string | null,
+    unreachable: readonly string[],
+    currentCounts: boolean,
+    reason: string,
+  ): Promise<RediscoverResult> {
+    const finish = (moved: boolean, nowhereElse: boolean): RediscoverResult => {
+      const endpoint = this.graphql.getEndpoint();
+      const shared = addressKey(this.sharedOrigin);
+      return { moved, endpoint, onSharedOrigin: shared !== '' && shared === addressKey(endpoint), nowhereElse };
+    };
+    const startedOn = this.graphql.getEndpoint();
+    let decision: RediscoverDecision;
+    try {
+      decision = await this.decideRediscovery(appId, unreachable, currentCounts);
+    } catch (error) {
+      this.logger.warn?.('Re-discovery failed; staying on the endpoint in use', error);
+      return finish(false, true);
+    }
+    const target = decision.target;
+    // Another caller that shared the answer may have moved the client already.
+    const movedMeanwhile = this.graphql.getEndpoint() !== startedOn;
+    if (!target || target.endpoint === this.graphql.getEndpoint()) return finish(movedMeanwhile, !movedMeanwhile);
+    const from = addressKey(this.graphql.getEndpoint());
+    // The balancer's affinity cookie names the instance the client is leaving: a request
+    // through the shared origin that carried it would be routed back there.
+    this.lbCookieStore.clear();
+    this.graphql.setEndpoint(target.endpoint);
+    // The realtime connection follows in the same step: its sends and its subscription
+    // are on one instance, and the instance the requests left did not answer.
+    this.realtime.moveToDatacenter({
+      httpUrl: target.httpUrl,
+      wsUrl: target.wsUrl,
+      reason: `re-discovery (${reason})`,
+      reopen: true,
+    });
+    this.logger.warn?.(
+      `Re-discovery (${reason}): moved from ${from} to ${
+        target.shared ? `the shared origin ${addressKey(target.endpoint)}` : addressKey(target.endpoint)
+      }`,
+    );
+    return finish(true, false);
+  }
+
+  /**
+   * Ask where the app is served and decide where the client should go. Changes nothing but
+   * the memory of what could not be reached; the caller moves.
+   *
+   * `wsOnly` is an answer of the caller's own callback that names a WebSocket URL and no
+   * API origin: the realtime connection takes it as it always did, and requests stay.
+   */
+  private async decideRediscovery(
+    appId: string | null,
+    unreachable: readonly string[],
+    currentCounts: boolean,
+  ): Promise<RediscoverDecision> {
+    const now = Date.now();
+    const current = this.graphql.getEndpoint();
+    for (const url of unreachable) this.unreachable.remember(url, now);
+    if (currentCounts) this.unreachable.remember(current, now);
+    if (!this.rediscoverFn) return { target: null };
+    if (!appId && !this.callerRediscovers) {
+      // The shared origin is asked where an APP is served. Said once: an identity client
+      // plays no app, and its failing requests would otherwise say this every third time.
+      if (!this.warnedNoAppId) {
+        this.warnedNoAppId = true;
+        this.logger.warn?.(
+          'Cannot re-discover: this client knows no app id. Set `appId` in its configuration, ' +
+            'store an app token with `portal.adoptAppToken`, or subscribe first.',
+        );
+      }
+      return { target: null };
+    }
+
+    const next = await this.ask(appId);
+    const httpUrl = typeof next?.httpUrl === 'string' ? next.httpUrl.trim() : '';
+    if (!httpUrl) {
+      const wsOnly = this.callerRediscovers && typeof next?.wsUrl === 'string' ? next.wsUrl.trim() : '';
+      return wsOnly ? { target: null, wsOnly } : { target: null };
+    }
+    const answered = (url: string, ws: string | null | undefined, shared: boolean) => ({
+      httpUrl: url,
+      endpoint: toGraphqlEndpoint(url, 'graphql') ?? url,
+      wsUrl: toGraphqlEndpoint(ws?.trim() || websocketOf(url) || undefined, 'graphql') ?? null,
+      shared,
+    });
+
+    // The default question was answered BY the shared origin, so whatever was remembered
+    // of it, it answers now. A callback of the caller's own proves nothing about it.
+    if (!this.callerRediscovers) this.unreachable.forget(this.sharedOrigin);
+
+    const namesCurrent = addressKey(httpUrl) === addressKey(current);
+    if (!this.unreachable.has(httpUrl, now)) {
+      // The address in use, which did not count as unreachable: no move.
+      if (namesCurrent) return { target: null };
+      // The shared origin's word is followed by the one rule for a server-named address
+      // (`whyNotFollow`), as a relay's reconnect directive is. The caller's own callback
+      // is the caller's word.
+      const target = answered(httpUrl, next?.wsUrl, false);
+      const why = this.callerRediscovers
+        ? null
+        : (whyNotFollow(current, httpUrl) ?? (target.wsUrl ? whyNotFollow(current, target.wsUrl) : null));
+      if (why) {
+        this.logger.warn?.(
+          `Re-discovery named ${addressKey(httpUrl)}, and the client did not follow it: ${why}. Staying on ${addressKey(current)}`,
+        );
+        return { target: null };
+      }
+      return { target };
+    }
+
+    // THE ANSWER NAMES AN ADDRESS THIS CLIENT COULD NOT REACH. The shared origin names what
+    // it believes is serving; following it would move the client from one address that
+    // does not answer to another, or nowhere. The shared origin itself has just answered,
+    // so it becomes the endpoint.
+    const shared = this.sharedOrigin;
+    if (
+      !shared ||
+      addressKey(shared) === addressKey(current) ||
+      this.unreachable.has(shared, now) ||
+      whyNotFollow(current, shared) !== null
+    ) {
+      this.logger.warn?.(
+        `Re-discovery named ${addressKey(httpUrl)}, which this client could not reach, and there is nowhere else to go; staying on ${addressKey(current)}`,
+      );
+      return { target: null };
+    }
+    this.logger.warn?.(
+      `Re-discovery named ${addressKey(httpUrl)}, which this client could not reach; using the shared origin`,
+    );
+    return { target: answered(shared, null, true) };
+  }
+
+  /** One question at a time: a caller that asks while one is in flight shares its answer. */
+  private ask(appId: string | null): Promise<RediscoverAnswer> {
+    if (this.asking) return this.asking;
+    const rediscover = this.rediscoverFn;
+    if (!rediscover) return Promise.resolve(null);
+    const asking = (async () => {
+      try {
+        return (await rediscover(appId)) ?? null;
+      } catch (error) {
+        this.logger.warn?.('Re-discovery failed; staying on the endpoint in use', error);
+        return null;
+      } finally {
+        this.asking = null;
+      }
+    })();
+    this.asking = asking;
+    return asking;
+  }
+
+  /**
+   * An app token this client stored. Its `appId` is the app the client plays. After a
+   * refresh, the address the answer names is the address to use next (Application API
+   * v2.95.1): it is the instance that answered while that instance stays in service, so it
+   * differs from the endpoint in use only when the instance is leaving or the client
+   * called through the shared origin.
+   */
+  private onAppToken(answer: AppTokenResponse, refreshed: boolean): void {
+    if (typeof answer?.appId === 'string' && answer.appId) this.tokenAppId = answer.appId;
+    if (!refreshed || !this.followsRefreshAddress) return;
+    const httpUrl = typeof answer?.applicationApiUrl === 'string' ? answer.applicationApiUrl.trim() : '';
+    if (!httpUrl) return;
+    const current = this.graphql.getEndpoint();
+    if (addressKey(httpUrl) === addressKey(current)) return;
+    const named = addressKey(httpUrl);
+    if (this.unreachable.has(httpUrl)) {
+      this.logger.debug?.(`The refresh named ${named}, which this client could not reach lately; staying on ${addressKey(current)}`);
+      return;
+    }
+    const endpoint = toGraphqlEndpoint(httpUrl, 'graphql') ?? httpUrl;
+    const wsUrl =
+      toGraphqlEndpoint(
+        (typeof answer.applicationApiWsUrl === 'string' && answer.applicationApiWsUrl.trim()) || websocketOf(httpUrl) || undefined,
+        'graphql',
+      ) ?? null;
+    // The one rule for a server-named address, for the requests' address and the
+    // realtime connection's.
+    const why = whyNotFollow(current, httpUrl) ?? (wsUrl ? whyNotFollow(current, wsUrl) : null);
+    if (why) {
+      this.logger.warn?.(`The refresh named ${named}, and the client did not follow it: ${why}. Staying on ${addressKey(current)}`);
+      return;
+    }
+    // REQUESTS AND THE REALTIME CONNECTION MOVE TOGETHER, AND A REFRESH CLOSES NOTHING.
+    // A GraphQL-transport session's sends go over HTTP to the instance its subscription
+    // is on, and a relay that falls back opens that subscription where the realtime URL
+    // points. So while a realtime connection is wanted, neither moves here: the instance
+    // tells that connection when it is draining, and that move brings the requests along.
+    if (!wsUrl || !this.realtime.followEndpoint(wsUrl)) {
+      this.logger.debug?.(`The refresh named ${named}; a realtime connection is live, so the client stays on ${addressKey(current)}`);
+      return;
+    }
+    this.graphql.setEndpoint(endpoint);
+    this.logger.info?.(`The refresh named ${named}; requests go there from now on`);
+  }
+
+  /**
    * Rotate an active gameplay token without orphaning its old UDP proxy.
    *
    * This is the supported refresh path while a game client has an open UDP
@@ -600,6 +962,9 @@ export class CrowdyClient {
    *   is aborted and the old token remains active.
    * - If refresh rejects, the old token remains active (the old proxy has
    *   already closed and can be opened again with {@link UdpAPI.connect}).
+   *   A refresh that got no answer has been sent again by then
+   *   ({@link PortalAPI.refresh}); calling this again within a minute still
+   *   answers the same new token (Application API v2.95.0).
    * - If opening the new proxy rejects, the fresh token remains active. Surface
    *   the error and retry {@link UdpAPI.connect}; do not repeat the rotation
    *   merely to retry that connection.
@@ -740,4 +1105,13 @@ function toGraphqlEndpoint(
   if (!trimmed) return undefined;
   const noSlash = trimmed.replace(/\/$/, '');
   return noSlash.endsWith(`/${suffix}`) ? noSlash : `${noSlash}/${suffix}`;
+}
+
+/** The WebSocket form of an HTTP URL (`https` to `wss`, `http` to `ws`), or null. */
+function websocketOf(httpUrl: string): string | null {
+  const trimmed = httpUrl.trim();
+  if (/^wss?:\/\//i.test(trimmed)) return trimmed;
+  if (/^https:\/\//i.test(trimmed)) return `wss://${trimmed.slice(8)}`;
+  if (/^http:\/\//i.test(trimmed)) return `ws://${trimmed.slice(7)}`;
+  return null;
 }

@@ -37,8 +37,9 @@ export class AdminAPI {
   /** The organization's own players, signed in by the organization. */
   readonly managedPlayers: ManagedPlayersAPI;
   /**
-   * Fleet sessions for the organization's own game servers (open, refresh, close), with the
-   * organization's org token as the client's bearer, on a server the organization runs.
+   * Fleet sessions for the organization's own game servers (open, refresh, close, list), with
+   * the organization's org token as the client's bearer, on a server the organization runs.
+   * An admin's session with `manage_players` lists the open sessions and closes any of them.
    */
   readonly fleetSessions: FleetSessionsAPI;
   /** App registry, routing, and player-code admission policy. */
