@@ -3936,6 +3936,37 @@ export type DeleteManagedPlayersResult = {
   players: Array<ManagedPlayerDeletionResult>;
 };
 
+/** Which of an app's recorded voxel edits to remove. Give a box of chunks (lowChunk and highChunk), a time window (from, to), both, or everything: true for every edit of the app. A dry run by default. */
+export type DeleteVoxelUpdatesInput = {
+  /** Id of the app whose recorded edits these are (decimal string). */
+  appId: Scalars['BigInt']['input'];
+  /** When true (the DEFAULT), only counts what would be removed and removes nothing; set false to remove the edits (DESTRUCTIVE: they cannot be brought back). */
+  dryRun?: Scalars['Boolean']['input'];
+  /** Set true to remove EVERY recorded edit of the app. Required when neither a box nor a time window is given, so that leaving the selection out by mistake removes nothing; refused together with a box or a window. */
+  everything?: InputMaybe<Scalars['Boolean']['input']>;
+  /** Only edits whose createdAt is at or after this time. An edit carries the time of its last write: a position edited twice has the later time, and a reverted edit (rollbackVoxelUpdates) the time of the rollback. */
+  from?: InputMaybe<Scalars['DateTime']['input']>;
+  /** The opposite corner of the box, with lowChunk. */
+  highChunk?: InputMaybe<ChunkCoordinatesInput>;
+  /** One corner of a box of chunks, with highChunk. Corners are normalized per axis and both are inclusive. Unlike a read, the box may be any size. Leave both out for every chunk. */
+  lowChunk?: InputMaybe<ChunkCoordinatesInput>;
+  /** Only edits whose createdAt is at or before this time. */
+  to?: InputMaybe<Scalars['DateTime']['input']>;
+};
+
+/** What a deleteVoxelUpdates call removed, or in a dry run what it would remove. */
+export type DeleteVoxelUpdatesResult = {
+  __typename?: 'DeleteVoxelUpdatesResult';
+  /** Chunks this call removed an edit from, or in a dry run the chunks that hold a matching edit. */
+  chunks: Scalars['Int']['output'];
+  /** False when the call stopped with matching edits still left: one call removes for a bounded time, so a large selection takes several. Call again with the same input until it is true. Always true in a dry run. */
+  complete: Scalars['Boolean']['output'];
+  /** True when nothing was removed: the numbers are what the same call with dryRun false would remove. */
+  dryRun: Scalars['Boolean']['output'];
+  /** Edits removed by this call (BigInt as a decimal string), or in a dry run the edits that match. */
+  edits: Scalars['BigInt']['output'];
+};
+
 /** Everything this API knows about whether an address can be emailed, and why. */
 export type EmailDeliverability = {
   __typename?: 'EmailDeliverability';
@@ -4505,6 +4536,25 @@ export type FleetSession = {
   token: Scalars['String']['output'];
 };
 
+/** One of an organization's open fleet sessions, as fleetSessions lists it: which session, in which app, which org token opened it and when it was last kept. It carries no token: the session's token is given once, to the game server that opened it. */
+export type FleetSessionInfo = {
+  __typename?: 'FleetSessionInfo';
+  /** The app the session is in (BigInt as a decimal string). */
+  appId: Scalars['BigInt']['output'];
+  /** When the session ends unless it is refreshed first: 24 hours after refreshedAt. */
+  expiresAt: Scalars['DateTime']['output'];
+  /** The session's id (BigInt as a decimal string): what closeFleetSession names it by. */
+  gameTokenId: Scalars['BigInt']['output'];
+  /** How many players the session may carry at once. */
+  maxPlayers: Scalars['Int']['output'];
+  /** When the session was opened. */
+  openedAt: Scalars['DateTime']['output'];
+  /** The org token that opened the session (its id, BigInt as a decimal string; never the token). Revoking that token ends every session it opened. */
+  orgTokenId: Scalars['BigInt']['output'];
+  /** When the session was last kept: when it was opened, or its last refreshFleetSession. A game server refreshes its session about every 12 hours, so a session opened long ago and not refreshed since belongs to a server that has gone. */
+  refreshedAt: Scalars['DateTime']['output'];
+};
+
 /** An org's free shared app slot quota usage. */
 export type FreeAppQuota = {
   __typename?: 'FreeAppQuota';
@@ -4553,14 +4603,16 @@ export type FreePlayWindowInfo = {
   nextWindowStart: Maybe<Scalars['String']['output']>;
 };
 
-/** The free-tier card requirement on this tier: from requiredFrom, an organization's apps run only while the organization has a saved card (saving one charges nothing) or an exemption, whatever its wallet holds; otherwise they are paused with runtimeDenialReason payment_method_required. An organization created before requiredFrom is asked existingOrganizationGraceDays later. Organizations only; player wallets are not asked. */
+/** The free-tier card requirement on this tier. Once it has started (requiredFrom), an organization's apps run only while the organization has a saved card (saving one charges nothing) or an exemption, whatever its wallet holds; otherwise they are paused with runtimeDenialReason payment_method_required. Every organization runs without a card for newOrganizationGraceDays from its creation, and one created before requiredFrom for existingOrganizationGraceDays from requiredFrom if that is later. Organizations only; player wallets are not asked. */
 export type FreeTierCardRequirement = {
   __typename?: 'FreeTierCardRequirement';
   /** How many days after requiredFrom the requirement applies to an organization created before it. */
   existingOrganizationGraceDays: Scalars['Int']['output'];
-  /** The instant the requirement applies from, for an organization created from then on. Null while it is off on this tier. */
+  /** How many days after its creation any organization runs without a saved card (30: a card is needed from its 31st day). */
+  newOrganizationGraceDays: Scalars['Int']['output'];
+  /** The instant the requirement starts on this tier. Null while it is off. An organization's own date is orgCardRequirement.requiredFrom. */
   requiredFrom: Maybe<Scalars['DateTime']['output']>;
-  /** Whether the requirement applies now to an organization created from requiredFrom on. */
+  /** Whether the requirement has started on this tier. An organization is asked from its own date, which is later. */
   requiredNow: Scalars['Boolean']['output'];
 };
 
@@ -5386,7 +5438,7 @@ export type ListVoxelUpdatesByDistanceInput = {
   lowChunk?: InputMaybe<ChunkCoordinatesInput>;
   /** Cube radius in chunks measured as Chebyshev distance: matches chunks whose x, y and z each differ from the center by at most this many chunks. Integer, 1-8 inclusive. With centerCoordinate. */
   maxDistance?: InputMaybe<Scalars['Int']['input']>;
-  /** Optional inclusive lower time bound; only edits with createdAt >= this timestamp are returned. */
+  /** Optional inclusive lower time bound; only edits with createdAt >= this timestamp are returned. For a reader that keeps a region current: pass the newest createdAt it has read, LESS A FEW SECONDS. An edit's createdAt is the time it was taken, and it becomes readable a moment later, so a read from exactly the newest time can miss an edit taken just before it and stored just after. Reading the overlap again returns edits the reader already holds, which is harmless. What `since` reports: a new edit, an edit written again, and a reverted edit (rollbackVoxelUpdates stamps the revert with its own time). What it cannot report, because the edit is no longer there to return: edits a whole-chunk write replaced (the chunk's own time moves; read getChunksByDistance with its since) and edits deleteVoxelUpdates removed (read the region again after a delete). */
   since?: InputMaybe<Scalars['DateTime']['input']>;
   /** Number of chunks to skip for pagination. Defaults to 0 when omitted. Must be >= 0. */
   skip?: InputMaybe<Scalars['Int']['input']>;
@@ -5581,7 +5633,7 @@ export type Mutation = {
   claimGridOwnership: GridClaimResult;
   /** Remove an app's compute allowance, so its ck-exec code is no longer paused for its budget. Returns true if an allowance was removed. Requires app-admin ('manage_apps'). */
   clearAppComputeBudget: Scalars['Boolean']['output'];
-  /** ORG TOKEN ONLY. End a fleet session now, when its game server stops: the realtime servers release the players it carries (their actors leave, as when a player's own session ends) and its place counts toward the organization's maxFleetSessions no longer. True when a session was ended; false when there was none by that id (already closed, or opened with another org token). A session that is neither closed nor refreshed ends by itself at expiresAt. The org token that opened the session, with scope fleet:session; to end the sessions another org token opened, revoke that token. */
+  /** End a fleet session now, when its game server stops: the realtime servers release the players it carries (their actors leave, as when a player's own session ends) and its place counts toward the organization's maxFleetSessions no longer. True when a session was ended; false when there was none by that id. A session that is neither closed nor refreshed ends by itself at expiresAt. Two callers. A GAME SERVER, with the org token that opened the session (scope fleet:session): it ends its own session, and false for one another org token opened. AN ADMIN of the organization, with a session holding manage_players (or a Crowded Kingdoms operator): any session of the organization in that app, whichever org token opened it, which is how a session a killed server left behind is ended (find it with fleetSessions). Revoking an org token still ends everything that token opened. */
   closeFleetSession: Scalars['Boolean']['output'];
   /** RETIRED 2026-10-29: Crowded Kingdoms no longer hosts games and every tier runs with hosting off, so this answers CONTENT_HOSTING_DISABLED. Host your build on your own origin. Finish a publish: verifies every staged object against the manifest (HOSTED_PUBLISH_INCOMPLETE names what is missing), promotes the staging area to the live prefix, removes objects the previous publish left, records the publish LIVE and invalidates the content CDN. Requires manage_apps and a SESSION token. */
   completeGamePublish: CompleteGamePublishResult;
@@ -5693,6 +5745,8 @@ export type Mutation = {
   deleteTeamRole: Scalars['Boolean']['output'];
   /** DESTRUCTIVE: deletes the authenticated user’s per-app state row for `appId` and returns the deleted row. Requires a valid game token; acts only on the caller’s own state. Throws NotFound when no row exists. */
   deleteUserAppState: UserAppState;
+  /** Removes an app's recorded voxel edits (the voxel_updates log), whoever made them: every edit of the app (everything: true), those in a box of chunks (lowChunk and highChunk), those made in a time window (from, to), or a box and a window together. DEFAULTS to a dry run (dryRun: true) that counts what would be removed; pass dryRun: false to remove them (DESTRUCTIVE: they cannot be brought back, and a later rollbackVoxelUpdates does not restore them). One call removes for a bounded time: when `complete` is false, call again with the same input until it is true. Where an edit is removed the chunk reads as it did before the edit: its stored grid if it has one, otherwise whatever the game generates there. Stored chunk grids are not touched, and the edit history (voxelUpdateHistory) keeps every edit and records each removal. A read of listVoxelUpdatesByDistance with `since` does not report a removal (a removed edit is simply no longer returned), so a game server reads its ground again afterwards. The chunks are announced to the app's hubs as any voxel change is, unless one call removed edits from more than 2,048 chunks. Requires manage_apps on the app: call it with an app token of an account that holds it. */
+  deleteVoxelUpdates: DeleteVoxelUpdatesResult;
   /** Close the UDP proxy session and socket for this game token. Unsubscribing from udpNotifications does not disconnect; use this mutation (or rely on server inactivity timeout). */
   disconnectUdpProxy: Scalars['Boolean']['output'];
   /** Sign a managed player out everywhere: its sessions and app tokens end, and so do its realtime and ck-exec connections. It can sign in again (use updateManagedPlayer to stop that). False when it held no session. An org token with players:manage, or an org admin with manage_players. */
@@ -5815,7 +5869,7 @@ export type Mutation = {
   recordPlayerAge: User;
   /** Store acceptance of the platform's current player documents (playerLegalDocuments) and, with appId, of the app's own (appRequiredDocuments), recorded with the app and the method. acceptLegal must be true. attestAgeOfMajority must be true too while the platform still uses the age-of-majority attestation (the player then counts as 18 or older); once players give a birth date instead (recordPlayerAge) it is ignored. A refused call stores nothing (LEGAL_ACCEPTANCE_REQUIRED). Idempotent for a version already stored. Requires a session token. Gameplay tokens stay refused until this has succeeded for the current documents. */
   recordPlayerConsents: Scalars['Boolean']['output'];
-  /** Rotate the calling app token for a fresh one (same app, extended TTL) and revoke the old. Call before the current token expires to keep playing without signing in again. Allowed for app-scoped tokens; re-checks entitlement. NATIVE CLIENTS: pass `currentServer` (the ip4 + clientPort serverWithLeastClients gave you) and the new token is authorized on that same Buddy -- read `authorizedServer` on the response: when it is set, keep your UDP session and just switch tokens; when it is null, call serverWithLeastClients for a fresh placement. `authorizedServer` is null when the node is gone, draining, Full, on the wrong shard -- or when it is NearCapacity / running hot and a Ready sibling has room: a refresh is the cheapest moment to rebalance a resident, so expect to be moved occasionally under load. Without `currentServer` the new token is not known to any Buddy until you call serverWithLeastClients. */
+  /** Rotate the calling app token for a fresh one (same app, extended TTL). Call before the current token expires to keep playing without signing in again. Allowed for app-scoped tokens; re-checks entitlement. The old token stays valid for about a minute more, or until its own expiry if that is sooner, and it ends when the new one signs out. IF THE ANSWER NEVER ARRIVES (a timeout, a connection that dropped), call again with the token you still hold: within that minute the answer is the same new token, not another one. After it the old token is refused and the player signs in again. NATIVE CLIENTS: pass `currentServer` (the ip4 + clientPort serverWithLeastClients gave you) and the new token is authorized on that same Buddy -- read `authorizedServer` on the response: when it is set, keep your UDP session and just switch tokens; when it is null, call serverWithLeastClients for a fresh placement. `authorizedServer` is null when the node is gone, draining, Full, on the wrong shard -- or when it is NearCapacity / running hot and a Ready sibling has room: a refresh is the cheapest moment to rebalance a resident, so expect to be moved occasionally under load. Without `currentServer` the new token is not known to any Buddy until you call serverWithLeastClients. */
   refreshAppToken: AppTokenResponse;
   /** ORG TOKEN ONLY. Keep a fleet session: its expiry moves to 24 hours from now, with the same token and gameTokenId, and it is authorized again on a realtime server. Name the server the session is connected to (currentServer) and it stays there while that server still serves the app; leave it out, or name one that no longer serves, and the answer's server is a new one to connect to, which is how a session that a realtime server told to move finds its next server. Call it before expiresAt, from the same server, with the org token that opened the session (scope fleet:session). Refused NOT_FOUND for a session that has expired, was closed, or was opened with another org token: open a new one. The checks of openFleetSession apply again, so a session stops within a day of fleet sessions being switched off. */
   refreshFleetSession: FleetSession;
@@ -5947,7 +6001,7 @@ export type Mutation = {
   setCrowdyStudioAgentPolicy: CrowdyStudioAgentPolicy;
   /** Sets the per-user early-access override flag, forcing early access on or off regardless of the global free-play window. Requires a super-admin bearer game token (and the management API enabled). */
   setEarlyAccessOverride: User;
-  /** Operator only. Sets when the free-tier card requirement applies on this tier (or switches it off) and the grace for organizations created before then, and records each change in billing_rate_changes (scope SHARED, metric free_tier_card). The usage gate applies it within about a minute. */
+  /** Operator only. Sets when the free-tier card requirement starts on this tier (or switches it off), the grace for organizations created before then and the grace every organization has from its creation, and records each change in billing_rate_changes (scope SHARED, metric free_tier_card). The usage gate applies it within about a minute. */
   setFreeTierCardRequirement: FreeTierCardRequirement;
   /** Operator only. Sets the first month free tier levels size organizations' pools on this tier (the first instant of a UTC month), or stops them, and records the change in billing_rate_changes (scope SHARED, metric free_tier_levels). A month whose pools are already open keeps their size. */
   setFreeTierLevels: FreeTierLevels;
@@ -6513,6 +6567,11 @@ export type MutationDeleteTeamRoleArgs = {
 
 export type MutationDeleteUserAppStateArgs = {
   appId: Scalars['BigInt']['input'];
+};
+
+
+export type MutationDeleteVoxelUpdatesArgs = {
+  input: DeleteVoxelUpdatesInput;
 };
 
 
@@ -7769,7 +7828,7 @@ export type OrgCardRequirement = {
   exempt: Scalars['Boolean']['output'];
   /** cardOnFile or exempt. While the requirement applies and this is false, the organization's apps are paused (payment_method_required). */
   met: Scalars['Boolean']['output'];
-  /** The instant the requirement applies to this organization: the tier's start, or the start plus existingOrganizationGraceDays for an organization created before it. Null while it is off. */
+  /** The instant the requirement applies to this organization: its creation plus newOrganizationGraceDays, or, for an organization created before the tier's start, the start plus existingOrganizationGraceDays if that is later. Null while it is off. */
   requiredFrom: Maybe<Scalars['DateTime']['output']>;
   /** Whether the requirement applies to this organization now. */
   requiredNow: Scalars['Boolean']['output'];
@@ -7861,6 +7920,8 @@ export type OrgManagedPlayerSettings = {
   enabled: Scalars['Boolean']['output'];
   /** Whether the organization's game servers may open fleet sessions (openFleetSession): one realtime session a server, carrying the server's players. An operator switches it on; it needs org-managed players enabled too. */
   fleetSessionsEnabled: Scalars['Boolean']['output'];
+  /** Fleet sessions the organization holds now, over all its apps: what maxFleetSessions is counted against. A session a killed game server left open counts until it expires or is closed (fleetSessions lists them). */
+  fleetSessionsOpen: Scalars['Int']['output'];
   /** Players one fleet session may carry at once (256 unless an operator set another, 1 to 1,024). A session that is already open takes the new number at its next refresh; the maxPlayers of an open or refresh answer is the one that applies. */
   maxFleetPlayers: Scalars['Int']['output'];
   /** Fleet sessions the organization may hold at once, over all its apps (512 unless an operator set another, 1 to 65,536). An organization grows by adding game servers, so an operator raises this when it needs more. */
@@ -9120,9 +9181,11 @@ export type Query = {
   execVersions: Array<ExecVersion>;
   /** OPERATOR: everything the platform holds about one player in one app, with its recorded inputs (while the safety log keeps them; reading them is audited) and the app's hubs' export from its ck-exec manager. Send the identity session to the app's datacenter. NOT_FOUND for an unknown user. */
   exportPlayerData: PlayerDataExport;
+  /** The organization's open fleet sessions: each with its id, its app, the org token that opened it, when it was opened and last refreshed, and when it expires. Oldest first within an app. For a game server fleet that wants to see, and end, the sessions its stopped servers left: a server that is killed does not close its session, which then counts toward maxFleetSessions until it expires. A session whose refreshedAt is older than your servers' refresh interval belongs to a server that has gone; end it with closeFleetSession. An org token with fleet:session (its own organization; its app list, if it has one, limits what it sees), or an admin of the organization with manage_players, or a Crowded Kingdoms operator. No answer carries a session's token. */
+  fleetSessions: Array<FleetSessionInfo>;
   /** Reports whether a free-play window is active now, a human-readable schedule description, and the ISO-8601 start of the next window. PUBLIC: no authentication required. Takes no arguments; computed from server config and the current clock. */
   freePlayWindowInfo: FreePlayWindowInfo;
-  /** PUBLIC: no authentication required. Whether this tier asks an organization for a saved card before its apps run, from when, and how much later for an organization created before then. Read-only. */
+  /** PUBLIC: no authentication required. Whether this tier asks an organization for a saved card before its apps run, from when, how long a new organization runs without one, and how much later an organization created before the start is asked. Read-only. */
   freeTierCardRequirement: FreeTierCardRequirement;
   /** PUBLIC: no authentication required. The free tier ladder on this tier: an organization's free data out and data in a month at each earned level, the MEASURED thresholds, and the first month levels apply. Read-only. */
   freeTierLevels: FreeTierLevels;
@@ -9364,6 +9427,8 @@ export type Query = {
   usersPaginated: UsersPage;
   /** Current server version and the minimum client version the server accepts. No authentication required. Compare your client build against minimumClientVersion before connecting and prompt an update if it is too old. */
   versionInfo: ServerVersionInfo;
+  /** Counts an app's recorded voxel edits (the voxel_updates log, one for each voxel position that holds an edit) and the chunks that hold them: every edit of the app, or those in a box of chunks, those made in a time window, or both. For seeing how much a world's edit log holds before reading it or removing from it. Requires manage_apps on the app: call it with an app token of an account that holds it. */
+  voxelUpdateCount: VoxelUpdateCount;
   /** Returns entries from the immutable voxel edit history (voxel_updates_history) for an app, newest first, optionally filtered by user id and a changed-at time window. Returns up to `limit` entries (DEFAULT 500, max 50000) starting at `offset`. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only. */
   voxelUpdateHistory: Array<VoxelUpdateHistoryEvent>;
   /** Relay-style cursor-paginated version of `voxelUpdateHistory`: returns entries from the immutable voxel edit history (voxel_updates_history) for an app, newest first, optionally filtered by user id and a changed-at time window. Page forward with `first` (default 50, max 200) and `after` (an opaque cursor from a previous page’s `pageInfo.endCursor`); the legacy `limit`/`offset` args are ignored on this query. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only. */
@@ -9905,6 +9970,12 @@ export type QueryExportPlayerDataArgs = {
 };
 
 
+export type QueryFleetSessionsArgs = {
+  appId?: InputMaybe<Scalars['BigInt']['input']>;
+  orgId: Scalars['BigInt']['input'];
+};
+
+
 export type QueryGameClientBootstrapArgs = {
   appId: Scalars['BigInt']['input'];
 };
@@ -10350,6 +10421,11 @@ export type QueryUsersPaginatedArgs = {
   limit?: InputMaybe<Scalars['Int']['input']>;
   offset?: InputMaybe<Scalars['Int']['input']>;
   query?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type QueryVoxelUpdateCountArgs = {
+  input: VoxelUpdateSelectionInput;
 };
 
 
@@ -11216,10 +11292,12 @@ export type SetCrowdyStudioProviderConsentInput = {
   consented: Scalars['Boolean']['input'];
 };
 
-/** A change to the free-tier card requirement: its start, off, or the grace for organizations created before the start. */
+/** A change to the free-tier card requirement: its start, off, the grace for organizations created before the start, or the grace every organization has from its creation. */
 export type SetFreeTierCardRequirementInput = {
   /** Days after requiredFrom that the requirement applies to an organization created before it, 0 to 365. Omit to leave unchanged (30 by default). */
   existingOrganizationGraceDays?: InputMaybe<Scalars['Int']['input']>;
+  /** Days after its creation that any organization runs without a saved card, 0 to 365. Omit to leave unchanged (30 by default). */
+  newOrganizationGraceDays?: InputMaybe<Scalars['Int']['input']>;
   /** True switches the requirement off. Not with requiredFrom. */
   off?: InputMaybe<Scalars['Boolean']['input']>;
   /** Why, for the audit (billing_rate_changes). */
@@ -12326,6 +12404,15 @@ export type VoxelStateInput = {
   voxelType: Scalars['Int']['input'];
 };
 
+/** How many of an app's recorded voxel edits match a selection. */
+export type VoxelUpdateCount = {
+  __typename?: 'VoxelUpdateCount';
+  /** Chunks that hold at least one of those edits. */
+  chunks: Scalars['Int']['output'];
+  /** Recorded edits that match (BigInt as a decimal string): one for each voxel position that holds an edit. */
+  edits: Scalars['BigInt']['output'];
+};
+
 /** Relay-style cursor-paginated connection over voxel edit history entries (VoxelUpdateHistoryEvent). Page with `first`/`after`; cursors are opaque. */
 export type VoxelUpdateHistoryConnection = {
   __typename?: 'VoxelUpdateHistoryConnection';
@@ -12443,6 +12530,20 @@ export type VoxelUpdateResponse = {
   sequenceNumber: Scalars['Int']['output'];
   /** The unique identifier for this voxel update. */
   uuid: Scalars['String']['output'];
+};
+
+/** Which of an app's recorded voxel edits (the voxel_updates log) to count: every edit of the app, or only those in a box of chunks (lowChunk and highChunk), those made in a time window (from, to), or both together. */
+export type VoxelUpdateSelectionInput = {
+  /** Id of the app whose recorded edits these are (decimal string). */
+  appId: Scalars['BigInt']['input'];
+  /** Only edits whose createdAt is at or after this time. An edit carries the time of its last write: a position edited twice has the later time, and a reverted edit (rollbackVoxelUpdates) the time of the rollback. */
+  from?: InputMaybe<Scalars['DateTime']['input']>;
+  /** The opposite corner of the box, with lowChunk. */
+  highChunk?: InputMaybe<ChunkCoordinatesInput>;
+  /** One corner of a box of chunks, with highChunk. Corners are normalized per axis and both are inclusive. Unlike a read, the box may be any size. Leave both out for every chunk. */
+  lowChunk?: InputMaybe<ChunkCoordinatesInput>;
+  /** Only edits whose createdAt is at or before this time. */
+  to?: InputMaybe<Scalars['DateTime']['input']>;
 };
 
 /** Result of listVoxelUpdatesByDistance: per-chunk groups of voxel edits (a cube ordered by increasing distance from its center, a box by x, y, z), plus the pagination applied. */
