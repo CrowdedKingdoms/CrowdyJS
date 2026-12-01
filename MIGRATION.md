@@ -120,6 +120,73 @@ super-admin's session). There is no SDK replacement.
 `dev`'s SDL after #417 merged (`npm run schema:sync:paths -- --schema <that schema.gql>`, then
 `npm run codegen`).
 
+## 18.42.0: open fleet sessions listed, recorded edits counted and removed, and Application API v2.95.0
+
+This release needs Application API v2.95.0 or later, because `managedPlayers.settings`
+selects `fleetSessionsOpen`. Nothing was removed and no call changed its arguments, so most
+games need no change. Read the points that name what you use: a game server fleet (1, 2),
+an organization's Players page (2, 3), a world whose edit log grows (4, 5), and code that
+refreshes app tokens (6).
+
+1. **`fleetSessions.list(orgId, { appId? })` lists an organization's open fleet sessions.**
+   Each has its `gameTokenId`, `appId`, `orgTokenId`, `maxPlayers`, `openedAt`,
+   `refreshedAt`, and `expiresAt`, and none has a token (`FleetSessionListing`). A game
+   server that is killed leaves its session open until it expires. A session whose
+   `refreshedAt` is older than your servers' refresh interval belongs to a server that has
+   gone: end it with `fleetSessions.close`. An org token with scope `fleet:session` lists
+   its own organization's sessions, and so does an admin of the organization with a
+   session that holds `manage_players`. The README's
+   [A killed server leaves its session open](README.md#a-killed-server-leaves-its-session-open)
+   has an example.
+2. **An admin of the organization closes any of its fleet sessions.** `fleetSessions.close`
+   keeps its arguments and its answer. With the org token that opened the session it ends
+   that session, as before, and it answers `false` for a session another org token opened.
+   With an admin's session that holds `manage_players` it ends any session of the
+   organization in that app, whichever org token opened it. With a session as the bearer,
+   `list` and `close` also run in a browser page. With an org token they refuse to run
+   there, as before. Code that builds `FleetSessionsAPI` itself passes a second argument
+   that reads the bearer, or `list` and `close` run only on a server.
+3. **`managedPlayers.settings(orgId)` reports `fleetSessionsOpen`.** It is the number of
+   fleet sessions the organization holds now, over all its apps, beside `maxFleetSessions`.
+   The call needed Application API v2.89.0 in 18.41.0 and needs v2.95.0 now: an earlier API
+   refuses the selection.
+4. **`voxels.count(selection)` counts an app's recorded voxel edits.** It answers `edits`
+   (a decimal string) and `chunks` for every edit of the app, a box of chunks, a time
+   window, or both. It needs `manage_apps` on the app, with an app token of an account that
+   holds it.
+5. **`voxels.delete(input)` removes recorded voxel edits, and it is a dry run unless you
+   pass `dryRun: false`.** The SDK sends `dryRun` only when you give it, and the Application
+   API's default is a dry run. A removal with neither a box nor a time window is refused
+   unless it says `everything: true`. Removed edits cannot be brought back. One call
+   removes for a bounded time and answers `complete: false` when matching edits are left:
+   call again with the same input, or use `voxels.deleteUntilComplete(input, { maxCalls? })`,
+   which repeats the call and sums what was removed (`VoxelUpdatesDeletion`). A reader that
+   keeps a region current with `voxels.listByDistance` and `since` reads the region again
+   after a removal, because a read with `since` cannot report an edit that is gone. Pass
+   `since` the newest `createdAt` you have read, less a few seconds. The README's
+   [Recorded voxel edits](README.md#recorded-voxel-edits-count-them-and-remove-them) has
+   the rules.
+6. **A refresh whose answer is lost is sent again.** From Application API v2.95.0 the old
+   app token stays valid for one minute after a refresh, or until its own expiry if that is
+   sooner, and a refresh sent again with it answers the same new token. `portal.refresh()`
+   (and `refreshGameplayToken()`, which calls it) now sends a refresh again when no answer
+   came: a network failure, a timeout, or a gateway's 502, 503, or 504. It sends it up to
+   twice more, 0.5 and 2 seconds apart, with the token it still holds, and then throws the
+   last failure. A refusal is thrown at once, as before. Two things change for your code. A
+   refresh that fails this way takes longer to fail, by the resends and their waits. And
+   your own retry is safe now: after a failed refresh the client still holds the old token,
+   and calling `refresh()` again within the minute answers the same new token. A game
+   server that refreshes its players' tokens with its own HTTP client can send a lost
+   refresh again in the same way. Signing out with either token ends both.
+7. **`serverStatus.serverWithLeastClients()` asks once.** Nothing changed here, and its
+   documentation now says so: after `PLATFORM_BUSY` the SDK does not ask again. Wait
+   `retryWaitMs(platformBusyOf(err).retryAfterMs)` before your next call, and make that
+   call from one place.
+
+New exports: `FleetSessionListing`, `FleetSessionInfo`, `VoxelUpdatesDeletion`,
+`VOXEL_UPDATES_DELETE_MAX_CALLS`, and the generated `VoxelUpdateSelectionInput`,
+`DeleteVoxelUpdatesInput`, `VoxelUpdateCount`, and `DeleteVoxelUpdatesResult`.
+
 ## 18.41.0: a player's client checks what it receives, and Application API v2.90.0
 
 This release needs Application API v2.90.0 or later, because every call that answers an app
