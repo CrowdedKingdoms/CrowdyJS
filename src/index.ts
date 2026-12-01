@@ -475,7 +475,7 @@ export { AvatarsAPI } from './domains/avatars.js';
 export { HostAPI } from './domains/host.js';
 export { GameAppsAPI } from './domains/gameApps.js';
 export { ChunksAPI } from './domains/chunks.js';
-export { VoxelsAPI } from './domains/voxels.js';
+export { VoxelsAPI, VOXEL_UPDATES_DELETE_MAX_CALLS, type VoxelUpdatesDeletion } from './domains/voxels.js';
 export { ActorsAPI } from './domains/actors.js';
 export { TeleportAPI } from './domains/teleport.js';
 export { InputLogAPI } from './domains/inputLog.js';
@@ -657,6 +657,8 @@ export type {
   ChunkUpdateInput,
   UpdateVoxelInput,
   RollbackVoxelUpdatesInput,
+  VoxelUpdateSelectionInput,
+  DeleteVoxelUpdatesInput,
   GetChunkInput,
   GetChunkLodsInput,
   GetChunksByDistanceInput,
@@ -676,6 +678,8 @@ export type {
   VoxelUpdatesByDistanceResponse,
   VoxelUpdateHistoryEvent,
   RollbackVoxelEventResult,
+  VoxelUpdateCount,
+  DeleteVoxelUpdatesResult,
   Actor,
   Avatar,
   AvatarDto,
