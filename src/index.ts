@@ -462,6 +462,7 @@ export {
   fleetCurrentServer,
   type FleetCurrentServer,
   type FleetSessionAnswer,
+  type FleetSessionListing,
 } from './domains/fleetSessions.js';
 export { AppAccessAPI } from './domains/appAccess.js';
 export { BillingAPI } from './domains/billing.js';
@@ -746,13 +747,14 @@ export type {
 
 // -----------------------------------------------------------------------------
 // Fleet sessions (Application API v2.89.0): the inputs an organization's game
-// server sends with its org token.
+// server sends with its org token, and a listed session (v2.95.0).
 // -----------------------------------------------------------------------------
 export type {
   OpenFleetSessionInput,
   RefreshFleetSessionInput,
   CloseFleetSessionInput,
   CurrentServerInput,
+  FleetSessionInfo,
 } from './generated/graphql.js';
 
 export {

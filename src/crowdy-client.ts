@@ -287,9 +287,11 @@ export class CrowdyClient {
   /** An organization's own players, signed in by the organization (studio admin). */
   readonly managedPlayers: ManagedPlayersAPI;
   /**
-   * Fleet sessions for the organization's own game servers: open, refresh and close, with
-   * the organization's org token as this client's bearer. For a server the organization
-   * runs: an org token and a fleet token never go into a browser page or a game client.
+   * Fleet sessions for the organization's own game servers: open, refresh, close and list,
+   * with the organization's org token as this client's bearer. For a server the organization
+   * runs: an org token and a fleet token never go into a browser page or a game client. An
+   * organization admin's session (`manage_players`) may `list` the open sessions and `close`
+   * any of them.
    */
   readonly fleetSessions: FleetSessionsAPI;
   /** App access tiers + per-user access grants (studio admin). */
@@ -520,7 +522,7 @@ export class CrowdyClient {
     this.platform = new PlatformAPI(this.graphql);
     this.organizations = new OrganizationsAPI(this.graphql);
     this.managedPlayers = new ManagedPlayersAPI(this.graphql);
-    this.fleetSessions = new FleetSessionsAPI(this.graphql);
+    this.fleetSessions = new FleetSessionsAPI(this.graphql, () => this.session.getToken());
     this.appAccess = new AppAccessAPI(this.graphql);
     this.billing = new BillingAPI(this.graphql);
     this.payments = new PaymentsAPI(this.graphql);
