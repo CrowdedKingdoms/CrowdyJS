@@ -126,8 +126,9 @@ This release needs Application API v2.95.0 or later, because `managedPlayers.set
 selects `fleetSessionsOpen`. Nothing was removed and no call changed its arguments, so most
 games need no change. Read the points that name what you use: a game server fleet (1, 2),
 an organization's Players page (2, 3), a world whose edit log grows (4, 5), code that
-refreshes app tokens (6, 9), and a client that only makes requests (8). Two things change
-where a client sends its requests without any change in your code: points 8 and 9.
+refreshes app tokens (6, 9), and a client that only makes requests (8). Three things
+change where a client sends its requests without any change in your code: points 8, 9,
+and 11.
 
 1. **`fleetSessions.list(orgId, { appId? })` lists an organization's open fleet sessions.**
    Each has its `gameTokenId`, `appId`, `orgTokenId`, `maxPlayers`, `openedAt`,
@@ -206,11 +207,10 @@ where a client sends its requests without any change in your code: points 8 and 
      each (`UnreachableAddresses`). When the shared origin's answer names one of them, the
      client moves to the shared origin itself. The realtime connection's own re-discovery
      uses the same memory.
-   - The shared origin's answer is now followed only inside the estate the client is on:
-     an answer that names another site than the endpoint in use is logged and not
-     followed. This also applies to the realtime connection's re-discovery through
-     `discoveryUrl`, which followed any answer before. A `realtime.rediscover` callback of
-     your own is followed as before.
+   - The shared origin's answer is now followed only by the rule of point 11: an answer
+     that fails it is logged and not followed. This also applies to the realtime
+     connection's re-discovery through `discoveryUrl`, which followed any answer before.
+     A `realtime.rediscover` callback of your own is followed as before.
    - `client.rediscoverEndpoint({ appId?, unreachable? })` asks on your word, counts the
      address in use as one you could not reach, and returns `{ moved, endpoint,
      onSharedOrigin, nowhereElse }` (`RediscoverResult`).
@@ -237,7 +237,7 @@ where a client sends its requests without any change in your code: points 8 and 
      its first refresh with no realtime connection open. If your page's content policy
      names only the shared origin, set `followRefreshAddress: false`.
    - An address the client could not reach in the last five minutes is not followed, and
-     neither is one outside the estate the client is on.
+     neither is one that fails the rule of point 11.
    - The rule is made for Application API v2.95.1 and later. An earlier API answers a
      refresh with another instance in service most of the time, and following it is
      harmless: each such address serves the app.
@@ -248,6 +248,28 @@ where a client sends its requests without any change in your code: points 8 and 
     went, whatever moved the client meanwhile, and the address the answer names is used
     only once the answer is in hand. `voxels.deleteUntilComplete` copies its input once,
     before the first call: changing your object while the calls run changes none of them.
+
+11. **One rule decides whether the client follows an address a server names.** It applies
+    to a `WRONG_DATACENTER` refusal (over HTTP and over the WebSocket), the binary relay's
+    request to reconnect elsewhere, the shared origin's answer to a re-discovery, the move
+    to the shared origin itself, and the address a refresh answers. The address must be
+    on the estate the client is on (the same host, or the same site). When either host is
+    an IP address, the two must be the same host. A client on `https` or `wss` is not
+    moved to `http` or `ws`; a client on `http`, as in local development, still follows
+    an `http` address. What changes for your code:
+    - **A `WRONG_DATACENTER` refusal that names an address outside the estate is no longer
+      followed.** Through 18.41.0 the client moved wherever the refusal said. Now the
+      refusal comes back to you as it is, with no retry, and the client logs it once.
+      Every address the platform names for a tier is on that tier's estate, so a client
+      of the platform sees no difference.
+    - **The relay's request to reconnect is checked on both of its addresses.** Before,
+      only its WebSocket address was checked, and the requests followed its HTTP address
+      unchecked.
+    - **Two different IP addresses are no longer one estate.** The estate rule compared
+      the last two labels, which two IPv4 addresses can share. A client you run against IP
+      addresses follows a move only to the same address.
+    - **A move from `https` to `http` is refused on every path.** Before, only the host
+      was compared.
 
 New exports: `FleetSessionListing`, `FleetSessionInfo`, `VoxelUpdatesDeletion`,
 `VOXEL_UPDATES_DELETE_MAX_CALLS`, `RediscoverResult`, `UnreachableAddresses`, `addressKey`,

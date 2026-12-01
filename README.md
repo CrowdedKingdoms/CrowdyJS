@@ -394,8 +394,8 @@ before the instance is gone.
 - **`refreshGameplayToken()` on the binary relay follows the answer.** It closes the relay
   before the refresh and opens it after, so the relay opens at the answered address.
 - **An address the client could not reach in the last five minutes is not followed,** and
-  neither is one outside the estate the client is on (another site than the endpoint in
-  use).
+  neither is one that fails the rule for every address a server names: see
+  [One rule for an address a server names](#one-rule-for-an-address-a-server-names).
 - **`followRefreshAddress: false`** in the client's configuration keeps the client on the
   endpoint you gave it. Use it in a page whose content policy names only the shared origin.
 - **Against an Application API before v2.95.1** a refresh answer names another instance in
@@ -825,8 +825,8 @@ that has gone.
   each. When the shared origin's answer names one of them, the client moves to the shared
   origin itself (`discoveryUrl`), which has just answered. Requests then go through the
   shared origin until something moves the client again.
-- **The shared origin's answer is followed only inside the estate the client is on.** An
-  answer that names another site than the endpoint in use is logged and not followed. A
+- **The shared origin's answer is followed by one rule,** the rule for every address a
+  server names (below). An answer that fails it is logged and not followed. A
   `realtime.rediscover` callback of your own is your word, and is followed as it is.
 - **`realtime.rediscoverAfterFailures: 0`** switches the requests' count off. A client with
   no `discoveryUrl` and no `rediscover` callback never re-discovers, as before.
@@ -845,6 +845,29 @@ client is on another endpoint now, `endpoint` is the GraphQL endpoint in use, `o
 says that endpoint is the shared origin, and `nowhereElse` says the client asked and had
 nowhere to go. It never throws. A bare `GraphQLClient` gets the same signal from
 `setUnreachableHandler(afterFailures, handler)`.
+
+### One rule for an address a server names
+
+A client is told where to go in four ways: a `WRONG_DATACENTER` refusal, the binary relay's
+request to reconnect elsewhere, the shared origin's answer to a re-discovery (and the move
+to the shared origin itself), and the address a token refresh answers. Each move takes the
+client's token with it, so the client follows a named address only when all of this holds
+(18.42.0):
+
+| The rule | Followed | Not followed |
+| --- | --- | --- |
+| The address is on the estate the client is on: the same host, or the same site (the last two labels of the name) | `ck.example.com` to `ck-api-2.example.com` | `ck.example.com` to `ck.example.org`, or to `ck.example.com.other.example` |
+| When either host is an IP address, the two are the same host | `203.0.113.1` to `203.0.113.1:8443` | `203.0.113.1` to `203.0.113.2`, or a name to an IP address |
+| A client on `https` or `wss` stays on `https` or `wss` | `https` to `https` or `wss`; `http` to `http` (local development) | `https` to `http` or `ws` |
+
+- **An address that fails the rule is logged and not followed.** The client stays where
+  it is.
+- **A `WRONG_DATACENTER` refusal that fails it comes back to you as it is,** with no
+  retry. Through 18.41.0 the client followed any address such a refusal named.
+- **Both addresses of a move are checked:** the one for requests and the one for the
+  WebSocket.
+- **An address your own code names is your word:** a `realtime.rediscover` callback, or
+  `client.graphql.setEndpoint`.
 
 ## Spatial sends
 
