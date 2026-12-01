@@ -25,6 +25,8 @@ import {
 } from './errors.js';
 import { moveFromErrors, type DatacenterMove } from './datacenter-redirect.js';
 import { gotNoAnswer } from './dropped-read.js';
+import { whyNotFollow } from './estate.js';
+import { addressKey } from './unreachable-addresses.js';
 import type { LbCookieStore } from './lb-cookie-store.js';
 import { CROWDY_DEFAULT_HTTP_ORIGIN } from './default-origin.js';
 
@@ -152,6 +154,8 @@ export class GraphQLClient {
   private unreachableAfter = 0;
   private unreachableHandler: ((gone: UnreachableEndpoint) => void | Promise<void>) | null = null;
   private unreachableHandlerRunning = false;
+  /** A `WRONG_DATACENTER` move that was not followed has been logged. */
+  private warnedMoveNotFollowed = false;
 
   get endpoint(): string {
     return this.graphqlEndpoint;
@@ -325,14 +329,33 @@ export class GraphQLClient {
     variables: Record<string, unknown> = {},
     options: GraphQLRequestOptions = {},
   ): Promise<T> {
+    const sentTo = options.endpoint || this.graphqlEndpoint;
     try {
-      return await this.attemptCounted<T>(query, variables, options, options.endpoint || this.graphqlEndpoint);
+      return await this.attemptCounted<T>(query, variables, options, sentTo);
     } catch (error) {
       const move =
         error instanceof CrowdyGraphQLError
           ? moveFromErrors(error.graphqlErrors)
           : null;
       if (!move || !this.onWrongDatacenter) throw error;
+
+      // THE REFUSAL NAMES AN ADDRESS, AND THE CLIENT FOLLOWS IT ONLY BY THE ONE RULE
+      // (`whyNotFollow`): inside the estate of the endpoint that refused, the same host
+      // when either is an IP address, and never from https to http. The Bearer token goes
+      // wherever the client goes. An address that fails the rule is not followed and not
+      // retried: the caller gets the refusal as it is.
+      const why =
+        whyNotFollow(sentTo, move.applicationApiUrl) ??
+        (move.applicationApiWsUrl ? whyNotFollow(sentTo, move.applicationApiWsUrl) : null);
+      if (why) {
+        if (!this.warnedMoveNotFollowed) {
+          this.warnedMoveNotFollowed = true;
+          this.logger.warn?.(
+            `A WRONG_DATACENTER refusal named ${addressKey(move.applicationApiUrl) || 'an address'}, and the client did not follow it: ${why}. Staying on ${addressKey(sentTo)}.`,
+          );
+        }
+        throw error;
+      }
 
       // ONE retry, and only after the endpoint actually moved.
       //

@@ -29,7 +29,7 @@ import {
 } from './default-origin.js';
 import { LbCookieStore } from './lb-cookie-store.js';
 import { createBootstrapRediscover, REDISCOVER_PROBE_TIMEOUT_MS } from './bootstrap-rediscover.js';
-import { isSameEstate } from './binary-relay.js';
+import { whyNotFollow } from './estate.js';
 import { UnreachableAddresses, addressKey } from './unreachable-addresses.js';
 import { RealtimeMetrics } from './metrics.js';
 import { SubscriptionManager } from './subscriptions.js';
@@ -841,15 +841,20 @@ export class CrowdyClient {
     if (!this.unreachable.has(httpUrl, now)) {
       // The address in use, which did not count as unreachable: no move.
       if (namesCurrent) return { target: null };
-      // The shared origin's word is bounded to the estate the client is on, as a relay's
-      // reconnect directive is. The caller's own callback is the caller's word.
-      if (!this.callerRediscovers && !isSameEstate(current, httpUrl)) {
+      // The shared origin's word is followed by the one rule for a server-named address
+      // (`whyNotFollow`), as a relay's reconnect directive is. The caller's own callback
+      // is the caller's word.
+      const target = answered(httpUrl, next?.wsUrl, false);
+      const why = this.callerRediscovers
+        ? null
+        : (whyNotFollow(current, httpUrl) ?? (target.wsUrl ? whyNotFollow(current, target.wsUrl) : null));
+      if (why) {
         this.logger.warn?.(
-          `Re-discovery named ${addressKey(httpUrl)}, which is outside this client's estate; staying on ${addressKey(current)}`,
+          `Re-discovery named ${addressKey(httpUrl)}, and the client did not follow it: ${why}. Staying on ${addressKey(current)}`,
         );
         return { target: null };
       }
-      return { target: answered(httpUrl, next?.wsUrl, false) };
+      return { target };
     }
 
     // THE ANSWER NAMES AN ADDRESS THIS CLIENT COULD NOT REACH. The shared origin names what
@@ -861,7 +866,7 @@ export class CrowdyClient {
       !shared ||
       addressKey(shared) === addressKey(current) ||
       this.unreachable.has(shared, now) ||
-      !isSameEstate(current, shared)
+      whyNotFollow(current, shared) !== null
     ) {
       this.logger.warn?.(
         `Re-discovery named ${addressKey(httpUrl)}, which this client could not reach, and there is nowhere else to go; staying on ${addressKey(current)}`,
@@ -912,16 +917,19 @@ export class CrowdyClient {
       this.logger.debug?.(`The refresh named ${named}, which this client could not reach lately; staying on ${addressKey(current)}`);
       return;
     }
-    if (!isSameEstate(current, httpUrl)) {
-      this.logger.warn?.(`The refresh named ${named}, which is outside this client's estate; staying on ${addressKey(current)}`);
-      return;
-    }
     const endpoint = toGraphqlEndpoint(httpUrl, 'graphql') ?? httpUrl;
     const wsUrl =
       toGraphqlEndpoint(
         (typeof answer.applicationApiWsUrl === 'string' && answer.applicationApiWsUrl.trim()) || websocketOf(httpUrl) || undefined,
         'graphql',
       ) ?? null;
+    // The one rule for a server-named address, for the requests' address and the
+    // realtime connection's.
+    const why = whyNotFollow(current, httpUrl) ?? (wsUrl ? whyNotFollow(current, wsUrl) : null);
+    if (why) {
+      this.logger.warn?.(`The refresh named ${named}, and the client did not follow it: ${why}. Staying on ${addressKey(current)}`);
+      return;
+    }
     // REQUESTS AND THE REALTIME CONNECTION MOVE TOGETHER, AND A REFRESH CLOSES NOTHING.
     // A GraphQL-transport session's sends go over HTTP to the instance its subscription
     // is on, and a relay that falls back opens that subscription where the realtime URL

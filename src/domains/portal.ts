@@ -621,9 +621,11 @@ export class PortalAPI {
    * while a realtime connection is open or opening, requests and the connection
    * both stay where they are, and the instance's own word that it is draining
    * moves them together. An address the client could not reach in the last five
-   * minutes is not followed, and neither is one outside the estate the client
-   * is on. `followRefreshAddress: false` in the client's configuration switches
-   * this off.
+   * minutes is not followed, and neither is one that fails the rule for every
+   * address a server names (`whyNotFollow`: the estate the client is on, the
+   * same host when either is an IP address, and never from `https` to `http`).
+   * `followRefreshAddress: false` in the client's configuration switches this
+   * off.
    *
    * Refused with `LEGAL_ACCEPTANCE_REQUIRED` ({@link isLegalAcceptanceRequiredError})
    * when the player's stored consents are missing or a required document has a
