@@ -12,11 +12,11 @@ gameplay, minted per app through `client.portal`.
 
 Start here:
 
-- [SDK guide](https://docs.dev.crowdedkingdoms.com/crowdyjs/readme) — the canonical
+- [SDK guide](https://docs.test.crowdedkingdoms.com/crowdyjs/readme) — the canonical
   walkthrough of everything in this README.
-- [Build a game](https://docs.dev.crowdedkingdoms.com/build-a-game/intro) — a
+- [Build a game](https://docs.test.crowdedkingdoms.com/build-a-game/intro) — a
   hands-on tutorial from sign-in to a playable voxel game.
-- [Platform overview](https://docs.dev.crowdedkingdoms.com/overview/client-workflow)
+- [Platform overview](https://docs.test.crowdedkingdoms.com/overview/client-workflow)
   — how a client session flows through the platform.
 
 ## Install
@@ -245,8 +245,8 @@ Notes:
 - Use `client.auth.setToken(token)` to seed a token externally (e.g. when
   restoring auth from a non-default storage).
 
-Deeper reading: [Portals & app-scoped tokens](https://docs.dev.crowdedkingdoms.com/management-api/portals-and-app-tokens)
-and [Sign in](https://docs.dev.crowdedkingdoms.com/management-api/authentication).
+Deeper reading: [Portals & app-scoped tokens](https://docs.test.crowdedkingdoms.com/management-api/portals-and-app-tokens)
+and [Sign in](https://docs.test.crowdedkingdoms.com/management-api/authentication).
 
 ### Org-managed players
 
@@ -587,7 +587,7 @@ query AppForRouting($appId: BigInt!) {
 `CrowdyClient` with `httpUrl: applicationApiUrl` (and the matching `wsUrl`) holding
 that app's app-scoped token, then drive gameplay through that client. Apps
 with no `applicationApiUrl` keep working against the default `httpUrl` you
-configured. See [Loading an app's Application API](https://docs.dev.crowdedkingdoms.com/crowdyjs/shared-environment-routing).
+configured. See [Loading an app's Application API](https://docs.test.crowdedkingdoms.com/crowdyjs/shared-environment-routing).
 
 ## Realtime notifications
 
@@ -1231,7 +1231,7 @@ reach your bundle. Reads are synchronous snapshots and writes happen on
 WebSocket events (not `requestAnimationFrame`), so render loops read freely
 and a backgrounded tab keeps ingesting updates; pass `workerTicker()` to also
 keep timer-driven sends at full rate while hidden. See the
-[World Stores guide](https://docs.dev.crowdedkingdoms.com/crowdyjs/stores).
+[World Stores guide](https://docs.test.crowdedkingdoms.com/crowdyjs/stores).
 
 ## Game Kit
 
@@ -1309,7 +1309,7 @@ The protocol is held to ck-exec's golden record of the starters
 (`test/unit/fixtures/kit-protocol.json`): every module call and topic in it is replayed in
 `test/unit/game-kit.test.mjs`. The blueprints, `kit.deploy`, the engines and the model-backed
 helpers went with the game model in 18.0.0; the hub modules replace them. See the
-[Game Kit docs](https://docs.dev.crowdedkingdoms.com/game-kit/intro) and
+[Game Kit docs](https://docs.test.crowdedkingdoms.com/game-kit/intro) and
 [MIGRATION.md](MIGRATION.md).
 
 ## ck-exec
@@ -1385,7 +1385,7 @@ Integers above 2^53 decode as `number` and lose precision unless you pass
 `{ decode: { useBigInt64: true } }`. A call's whole numbers outside 32 bits (a timestamp in
 milliseconds, a player id) go out as 64-bit integers (18.11.0; before, as floats, which a
 hub's integer fields refuse). The wire format is in the
-[ck-exec docs](https://docs.dev.crowdedkingdoms.com/exec/intro).
+[ck-exec docs](https://docs.test.crowdedkingdoms.com/exec/intro).
 
 ### A mod's CLIENT half
 
@@ -1456,7 +1456,7 @@ counts what was dropped); `invoke` sends at most 256 KiB each way and is refused
 module is not running. `NOT_FOUND` holds a CLIENT half back 15 s and `RATE_LIMITED` 60 s. The
 grid's owner is asked about their own CLIENT halves like anyone; answer yes in `confirm` when
 `prompt.authorId` is the player. See
-[CLIENT halves](https://docs.dev.crowdedkingdoms.com/exec/client-halves).
+[CLIENT halves](https://docs.test.crowdedkingdoms.com/exec/client-halves).
 
 ## Game servers: fleet sessions
 
@@ -1941,7 +1941,7 @@ set response headers. Then, in Studio, open the app's
 origin as the app's **Launch URL**. The redirect URI is what admits the origin to CORS
 and to the hosted sign-in return, so `portal.signIn` works there as in the
 [Quick start](#quick-start).
-[Host your game](https://docs.dev.crowdedkingdoms.com/build-a-game/host-your-game)
+[Host your game](https://docs.test.crowdedkingdoms.com/build-a-game/host-your-game)
 has the requirements and recipes.
 
 `client.hosting`, `uploadPublishFiles`, `publishDirectory` and `manifestForDirectory`
@@ -2037,8 +2037,8 @@ CLIENT project needs ck-api `v2.25.1` or later. A CLIENT crate still on the lega
 `mountCrowdyStudio` and the controller take `mods: client.exec`. Crowdy Studio runs nothing
 on legacy player compute since 18.0.0.
 
-See [CLIENT halves](https://docs.dev.crowdedkingdoms.com/exec/client-halves), [mods](https://docs.dev.crowdedkingdoms.com/exec/mods)
-and [Embed Crowdy Studio in your game](https://docs.dev.crowdedkingdoms.com/crowdyjs/crowdy-studio-embed).
+See [CLIENT halves](https://docs.test.crowdedkingdoms.com/exec/client-halves), [mods](https://docs.test.crowdedkingdoms.com/exec/mods)
+and [Embed Crowdy Studio in your game](https://docs.test.crowdedkingdoms.com/crowdyjs/crowdy-studio-embed).
 
 ### The Studio agent (DeepSeek Harness in the browser)
 
@@ -2325,7 +2325,7 @@ no other repositories and no network access required:
   `src/generated/graphql-schema.ts`, the generated schema types.
 
 Schema refresh is explicit, from the published
-[SDL](https://docs.dev.crowdedkingdoms.com/schema/application-api.graphql):
+[SDL](https://docs.test.crowdedkingdoms.com/schema/application-api.graphql):
 
 ```bash
 npm run schema:sync:prod
