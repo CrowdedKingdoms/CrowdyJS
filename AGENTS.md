@@ -4,7 +4,7 @@ CrowdyJS is the browser-first TypeScript SDK for **Crowded Kingdoms**. It wraps
 **one GraphQL API** (management and game surfaces) and the UDP replication
 service (via that API's GraphQL UDP proxy).
 
-**Current package:** `package.json` is **18.41.0** (18.0.0 was published only as
+**Current package:** `package.json` is **18.42.0** (18.0.0 was published only as
 `18.0.0-dev.1`; 18.0.1 is the first 18.x meant to leave dev). Whether that is *published* is
 not answerable from this page, and the paragraph this replaces proved it: it read
 "nothing is published at that number yet" for a day after 15.1.0 shipped.
@@ -29,6 +29,112 @@ directly. So, before adding a wrapper:
 - 18.0.1 removed the last ones (MIGRATION.md lists them). A published release tag is never
   moved: a change after `dev/vX.Y.Z` shipped is a new version (operator, 2026-09-28). The per-release default origin
   (`src/default-origin.ts`) is unaffected: the operator chose to keep it.
+
+**18.42.0: the open fleet sessions listed, recorded voxel edits counted and removed, and a lost
+refresh sent again (2026-12-01, branch `feat/fleet-session-list-and-stored-edits`).** It wraps
+what Application API v2.95.0 adds and needs v2.95.0 (the floor rose: below). `schema.gql` is
+cks-game-api's at b878c0f6 (`feat/stored-edits-delete`, six commits past `dev/v2.94.0`), by
+`schema:sync:local`; **sync it again from the commit v2.95.0 is tagged at before the release
+tag**, and expect no change. The sync also brought the descriptions and
+`newOrganizationGraceDays` of v2.91.0's card requirement, which the SDK selects nowhere.
+
+- **`fleetSessions.list(orgId, { appId? })`** wraps `fleetSessions`: the organization's open
+  sessions as `FleetSessionListing` (`gameTokenId`, `appId`, `orgTokenId`, `maxPlayers`,
+  `openedAt`, `refreshedAt`, `expiresAt`; the schema's `FleetSessionInfo` has no token to
+  select, and a test fails if it gains one unselected or the document misses a field).
+  Positional `orgId` and an options object, as `managedPlayers.list` takes them.
+- **`fleetSessions.close` has two callers now, and so has `list`:** the org token (a server's)
+  and an organization admin's session with `manage_players` (which Studio, a page, holds).
+  `assertOrganizationServer` refused both calls in a page whatever the bearer, which would
+  have kept an admin's page from them. `assertOrganizationServerForOrgToken(what, bearer)`
+  (`src/server-only.ts`) refuses only when the bearer is an org token (`cko_`) and the
+  runtime is not a server's; with a session, or no token, the request goes and the
+  Application API decides. `FleetSessionsAPI` takes the bearer's reader as its second
+  constructor argument (`CrowdyClient` passes `session.getToken`); built without it, both
+  calls assert a server as before. **`open` and `refresh` take an org token and nothing else:
+  they keep `assertOrganizationServer`.** A new call that takes an org token only uses
+  `assertOrganizationServer`; one that also takes a session uses the other. The operator's
+  path of both fields (a Crowded Kingdoms operator may list and close) is the API's and is
+  not described in the SDK; neither description trips `sdk-audience.test.mjs`.
+- **`managedPlayers.settings` selects `fleetSessionsOpen`, and that is where the floor rose:**
+  v2.89.0 before, v2.95.0 now (the README's compatibility row and MIGRATION.md say so). Every
+  other existing call keeps 18.41.0's floor (v2.90.0); the new calls need v2.95.0 by
+  existing. The API resolves the field only when it is asked for (one routed count for each
+  app of the organization), so the settings read costs that much more.
+- **`voxels.count(selection)`, `voxels.delete(input)`, `voxels.deleteUntilComplete(input,
+  { maxCalls? })`** wrap `voxelUpdateCount` and `deleteVoxelUpdates`. The names follow the
+  file (`rollback` is `rollbackVoxelUpdates`, `listByDistance` is
+  `listVoxelUpdatesByDistance`). **`delete` passes `dryRun` through and writes none of its
+  own:** the API's default is a dry run, and nothing in the SDK may turn a call into a
+  removal the caller did not write (`stored-edits.test.mjs` reads the body for the key). It
+  adds no `everything` either: the API refuses a removal with no selection.
+  `deleteUntilComplete` calls `delete` with the same input until `complete` or `maxCalls`
+  (`VOXEL_UPDATES_DELETE_MAX_CALLS`, 40), sums `edits` as BigInt and `chunks` as a plain sum
+  (a chunk two calls removed from is counted twice, and the JSDoc says so), and throws a
+  failed call's error. Both fields take `manage_apps` with an app token, on the game plane,
+  as `rollback` does. `listByDistance`'s JSDoc carries the schema's new words on `since`
+  (the newest `createdAt` less a few seconds; a removed or replaced edit is not reported).
+- **`portal.refresh` sends a refresh again when no answer came, and it is the one mutation the
+  SDK sends again.** The 18.39.1 rule ("mutations are never read again") stood because a
+  mutation's effect may have happened, and for `refreshAppToken` it was worse: until v2.95.0
+  the API ended the old token the moment the new one existed, so a resend was refused and
+  the player signed in again. From v2.95.0 the old token lives one more minute (or to its
+  own expiry) and a refresh with it answers the same new token, so a resend with the token
+  still held is safe. `gotNoAnswer` (`src/dropped-read.ts`, not exported from the package)
+  is the rule: `CrowdyNetworkError`, `CrowdyTimeoutError`, or a 502, 503 or 504 whose body
+  carries no GraphQL errors. It is narrower than `isDroppedRead` on purpose: `PLATFORM_BUSY`,
+  429 and a 500 are answers here. Two resends at most, 0.5 s and 2 s after the failures
+  (`APP_TOKEN_REFRESH_RESEND_WAITS_MS`), then the last failure is thrown. Not sent again
+  when the session's token changed during the wait (a sign-out or another sign-in: the
+  resend would refresh a token the call was never about). A refusal of the resend is thrown
+  as it is: past the minute that is `UNAUTHENTICATED`, which tells the game to sign in
+  again. Nothing is stored until an answer arrives, so the caller's own later `refresh()`
+  still carries the old token. `refreshGameplayToken` calls `portal.refresh` and so gets
+  it. **`FleetSession` refreshes no player's token** (it never calls the API): a game server
+  does that with a client of its own for each player, or its own HTTP client, and the
+  README tells it to send a lost refresh again. `src/domains/portal.ts` is a code owner's
+  file: **the pull request needs the `security-review` subagent's findings in its body.**
+  Tests: `test/unit/refresh-lost-answer.test.mjs`.
+- **Three reports from the Minecraft mod against CrowdyCPP 0.95.0, checked here.**
+  - *A second path asking for a realtime server again right after `PLATFORM_BUSY` (MC-31).*
+    Not here. `serverStatus.serverWithLeastClients()` is one request and the SDK never
+    repeats it, except the one `WRONG_DATACENTER` retry every request has, at the endpoint
+    the refusal names. Re-discovery asks `gameClientBootstrap`, never for a realtime server,
+    and `FleetSession` calls nothing. The wait is the caller's: `retryWaitMs(platformBusyOf(
+    err).retryAfterMs)`. The method's JSDoc and the README say so now.
+  - *A client that only makes requests does not re-discover (MC-42).* **The gap is here and
+    is not fixed.** `GraphQLClient` (`src/client.ts`) counts nothing: only
+    `SubscriptionManager.connectFailures` (three, `rediscoverAfterFailures`) starts
+    `rediscoverEndpoint`, and only a subscription makes those. And re-discovery does not
+    avoid the address that failed: `createBootstrapRediscover` returns what the shared
+    origin answers, and `rediscoverEndpoint` stays where it is when that is the same URL
+    (it asks again at each further failure). A fix needs a count of unanswered requests in
+    `GraphQLClient`, a hook to the client's `rediscover`, and the app id, which a client
+    with no subscription does not hold (`createBootstrapRediscover` returns null without
+    one): a design to settle with CrowdyCPP's, so it was left. The README's direct-connect
+    section says what such a client does meanwhile (`client.graphql.setEndpoint`).
+  - *A new connection for each call (MC-44).* Not here. Every request goes through the
+    global `fetch` (or the `fetch` the caller configured), which keeps its own connection
+    pool in Node and in a browser; the SDK makes no agent, dispatcher or socket of its own
+    for HTTP.
+- **Public copy.** The new README and MIGRATION text prints no number Crowded Kingdoms can
+  set for an organization: the fleet section's "at most 512 sessions, 256 players" became
+  "`managedPlayers.settings` reports the numbers", and the two JSDoc lines that printed 512
+  went the same way. **The README still says "keepalive" in the fleet sections written for
+  18.41.0** (the heading "A refused keepalive is reported once" and its text, and
+  MIGRATION.md's 18.41.0 point 6): the docs rule is "heartbeat", the API names
+  (`keepalivesRefused`, `genericError`'s `keepalive`) stay, and the prose is a sweep of its
+  own with a heading anchor that MIGRATION.md links to.
+- **Tests:** `test/unit/fleet-sessions-api.test.mjs` (the list, an admin's close, a page with
+  a session and with an org token, `fleetSessionsOpen`), `test/unit/stored-edits.test.mjs`,
+  `test/unit/refresh-lost-answer.test.mjs`; `org-token-server-only.test.mjs` and
+  `client-surface.test.mjs` name the new calls. No live suite was run: the fleet live suite
+  (`test/e2e/fleet-sessions.test.mjs`) has no step for the list or an admin's close yet.
+- **To publish:** open the pull request into `dev` with the security review in its body,
+  merge it, and tag the merge commit `dev/v18.42.0` (`18.42.0-dev.1` on `@dev`) once
+  Application API v2.95.0 is on the dev tier; test and prod follow their Application API
+  with `promote.mjs` and their own tags. CrowdyCPP and CrowdyPy carry the same calls: keep
+  the cases the same when one side changes.
 
 **18.41.0: a player's client checks what it receives; Application API v2.90.0; a refused
 keepalive (2026-11-27, #367 and the release pass on `release/18.41.0`).** It needs Application
@@ -336,7 +442,8 @@ carries no GraphQL errors, and a fault `playerFaultOf` reads as `blame: 'PLATFOR
 The controller's `awaitModBuild` counts a dropped read as a missed poll (toward `compilePollLimit`,
 waiting at least `extensions.retryAfterMs`), `readAgainOnce` reads the CLIENT-only rider's
 `myMods` and `modStarter` once more, and `exec.waitForModBuild` reads again until `timeoutMs`.
-Mutations are never read again. CrowdyCPP (0.93.0) and CrowdyPy (0.39.1) apply the same rule;
+Mutations are never read again (18.42.0 sends one again, `refreshAppToken`, by a narrower rule:
+its record above). CrowdyCPP (0.93.0) and CrowdyPy (0.39.1) apply the same rule;
 change all three together. Tests: the "Dropped reads" cases in
 `test/unit/crowdy-studio-controller.test.mjs`, `test/unit/exec-wait-for-mod-build.test.mjs`.
 
@@ -1402,7 +1509,8 @@ reference consumer of the hosted flow.
 | Direct player-to-player | `udp.sendSingleActorMessage` |
 | Age, documents, the player gate | `auth.register` (`birthDate`, `country`, `parentalConfirmation`), `auth.recordPlayerAge`, `auth.playerLegalDocuments` / `appRequiredDocuments` / `recordPlayerConsents`; refusals `territoryNotSupportedOf`, `ageRequiredOf`, `ageRequirementNotMetOf`, `legalAcceptanceRequiredOf`, `safetyLogRequiredOf` |
 | A player's voice/video scopes, contacts, blocks, reports | `safety.*` (app token); the recording notice from `apps.recording`; moderators `moderation.*`; a hub checks ck-exec's `players.blocked` before relaying one player's words |
-| An organization's own game servers (18.40.0; an operator switches fleet sessions on for the organization) | `fleetSessions.open` / `refresh` / `close` and `exec.connectAsServer` / `callAs` with the org token; `FleetSession` from `@crowdedkingdoms/crowdyjs/fleet` carries the server's players. Server side only: never in a page or a game client |
+| An organization's own game servers (18.40.0; an operator switches fleet sessions on for the organization) | `fleetSessions.open` / `refresh` / `close` / `list` and `exec.connectAsServer` / `callAs` with the org token; `FleetSession` from `@crowdedkingdoms/crowdyjs/fleet` carries the server's players. Server side only: never in a page or a game client. An admin's session (`manage_players`) may `list` and `close` from a page (18.42.0) |
+| A world's recorded edits, counted and cleared (18.42.0; `manage_apps`, an app token) | `voxels.count`, `voxels.delete` (a dry run unless `dryRun: false`), `voxels.deleteUntilComplete` |
 | Save / characters / teleport | `state.*`; `avatars.*`; `teleport.request` |
 | Version / capability | `serverStatus.gameClientBootstrap(appId)` |
 
