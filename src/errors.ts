@@ -434,6 +434,11 @@ export const ORG_LEGAL_ACCEPTANCE_REQUIRED_CODE = 'ORG_LEGAL_ACCEPTANCE_REQUIRED
  */
 export const ORG_TOKEN_REQUIRED_CODE = 'ORG_TOKEN_REQUIRED';
 /**
+ * `extensions.code` for "this call takes an app token" (HTTP 403, Application API v2.96.0):
+ * `portal.playerPass()` called with a session token; see {@link appTokenRequiredOf}.
+ */
+export const APP_TOKEN_REQUIRED_CODE = 'APP_TOKEN_REQUIRED';
+/**
  * `extensions.code` for "the organization holds as many fleet sessions as it may" (HTTP 403),
  * on `openFleetSession`; see {@link fleetSessionLimitOf}.
  */
@@ -703,6 +708,15 @@ export function orgLegalAcceptanceRequiredOf(value: unknown): boolean {
  */
 export function orgTokenRequiredOf(value: unknown): boolean {
   return errorWithCode(value, ORG_TOKEN_REQUIRED_CODE) !== null;
+}
+
+/**
+ * Whether an error is an `APP_TOKEN_REQUIRED` refusal (HTTP 403, Application API v2.96.0):
+ * the call takes a player's app token and was sent a session token. `portal.playerPass()`
+ * answers it. Call with the client that holds the player's app token. Not fixed by retrying.
+ */
+export function appTokenRequiredOf(value: unknown): boolean {
+  return errorWithCode(value, APP_TOKEN_REQUIRED_CODE) !== null;
 }
 
 /**

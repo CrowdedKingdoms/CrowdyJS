@@ -4,7 +4,7 @@ CrowdyJS is the browser-first TypeScript SDK for **Crowded Kingdoms**. It wraps
 **one GraphQL API** (management and game surfaces) and the UDP replication
 service (via that API's GraphQL UDP proxy).
 
-**Current package:** `package.json` is **18.42.0** (18.0.0 was published only as
+**Current package:** `package.json` is **18.43.0** (18.0.0 was published only as
 `18.0.0-dev.1`; 18.0.1 is the first 18.x meant to leave dev). Whether that is *published* is
 not answerable from this page, and the paragraph this replaces proved it: it read
 "nothing is published at that number yet" for a day after 15.1.0 shipped.
@@ -29,6 +29,77 @@ directly. So, before adding a wrapper:
 - 18.0.1 removed the last ones (MIGRATION.md lists them). A published release tag is never
   moved: a change after `dev/vX.Y.Z` shipped is a new version (operator, 2026-09-28). The per-release default origin
   (`src/default-origin.ts`) is unaffected: the operator chose to keep it.
+
+**18.43.0: the player pass (2026-12-02, branch `feat/player-pass`; the Minecraft mod's
+MC-35).** An organization's game server makes hub calls for the players it names (call-as),
+and nothing checked the player. An app can now require the player's pass: the Application
+API's signed statement that the player is signed in to the app. The contract between the
+repositories is the workspace's `worktrees/mc-round-10/MC35-SPEC.md` (its section 8 is the
+wire and schema as built); cks-game-api's `docs/PLAYER-PASS.md` is the API's record. It
+needs Application API v2.96.0 for the fields it selects, and hub servers on ck-exec 0.27.0
+for `vouch`. `schema.gql` is cks-game-api's `dev/v2.96.0` (79cb03a7), synced from
+`origin/dev` through a file with `schema:sync:paths`.
+
+- **`playerPass` on every app-token answer** (`APP_TOKEN_FIELDS` in `src/domains/portal.ts`,
+  a code owner's file: the pull request carries the security review). **The floor rises as
+  it did for `userId` in 18.41.0:** `mintAppToken`, `exchangeCode`, `refresh` (both forms),
+  `exchangeManagedPlayerAssertion` and `signInWithMinecraft` needed v2.90.0 and need
+  v2.96.0. Nothing selects it conditionally. `AppTokenResponse.playerPass` is optional in
+  the type (`string | null | undefined`): `adoptAppToken` takes an answer a server's own
+  query selected, which may not carry it.
+- **`portal.playerPass()`** wraps the query (`{ pass, expiresAt }`, `PlayerPass`). It
+  stores nothing and tells the token listener nothing. **The SDK does not look at the
+  bearer:** the API refuses a session `APP_TOKEN_REQUIRED` (`appTokenRequiredOf`,
+  `APP_TOKEN_REQUIRED_CODE`) and an org token `ORG_TOKEN_NOT_ALLOWED`. No
+  `assertOrganizationServer`: the bearer is a player's app token, and a server holding one
+  is the caller this is for.
+- **`ExecConnection.vouch(player, pass, { timeoutMs? })`** sends client frame `0x06`
+  (`rid:u32 player:u64 pass:str16`, nothing after the pass) and resolves `ExecVouchResult`:
+  `{ ok: true }`, or `{ ok: false, error }` for any reply that is not `Ok`, where `error`
+  is the `CrowdyExecError` a call would have thrown. It throws only when no reply came, on
+  a connection that is not a server's (`Denied`, nothing sent, as `callAs`), and for
+  arguments that cannot be sent. **The SDK never vouches by itself, on connect, on
+  reconnect or on `passRequired`:** a host before ck-exec 0.27.0 ends a session that is
+  sent a frame it does not know, and the SDK cannot tell which host it is on. A test fails
+  if a reconnect sends a `0x06` the caller did not ask for. **Do not add an automatic
+  vouch** without a way to know the host's version. Passes belong to the connection, so the
+  server vouches again in `onReconnect` and after each token refresh; the method's doc
+  says so. `replyTo` is the retry `callFrame` had (once after a closed connection or
+  `Moved`), now shared by both.
+- **A pass is never shown.** `execPass` refuses a value that is not a non-empty string of
+  at most `EXEC_PASS_MAX_BYTES` (2,048, counted as UTF-8 bytes: a host does not read a
+  longer one and ends the session) with a message that says the kind or the length, the
+  18.40.1 rule. `AppTokenResponse` is a plain object, as before: the caller keeps it out
+  of its logs, like the token beside it.
+- **The two refusals are fields of `CrowdyExecError`,** beside `rateLimited`:
+  `passRequired` and `passInvalid`, true for status `Denied` with a message that starts
+  `PASS_REQUIRED: ` or `PASS_INVALID: ` (`EXEC_PASS_REQUIRED`, `EXEC_PASS_INVALID`). The
+  code before the colon is matched and the sentence after it is not (ck-exec has two
+  wordings of the first). `callAs` and `callAsRaw` throw the first; `vouch` resolves with
+  the second.
+- **`exec.callAsPolicy(appId)` and `exec.setCallAsPolicy({ appId, requiresPass })`** wrap
+  `execCallAsPolicy` and `setExecCallAsPolicy` (`ExecCallAsPolicy`). A person's session
+  with `manage_apps`; neither description trips `sdk-audience.test.mjs` ("super-admins
+  bypass" is a bypass, as on the fields already wrapped). The API's refusals pass through:
+  `NOT_FOUND` (no hubs deployed), `FEATURE_DISABLED` (`requiresPass: true` where the hub
+  servers do not check passes yet).
+- **The frame fixture** `test/unit/fixtures/exec-client-frames.json` is ck-exec's
+  `crates/ckx-proto/tests/client-frames.json` at `feat/player-pass` (f117090), byte for
+  byte: two `vouch` client frames and three replies more than 0.25.0's.
+  `exec-frames.test.mjs` encodes and decodes every case, and `player-pass.test.mjs` sends
+  the vouch cases through a connection and answers with the reply cases. **Take the file
+  again from ck-exec's `dev` once its pull request merges, and expect no change.**
+- **Not in this release, and the README says so:** a sign-out, or access that is taken
+  away, does not end a pass before its expiry (30 minutes at most).
+- **Tests:** `test/unit/player-pass.test.mjs`. No live suite was run: nothing live has
+  exercised `vouch`, since ck-exec 0.27.0 and Application API v2.96.0 were on no tier when
+  this was built. The fleet live suite (`test/e2e/fleet-sessions.test.mjs`) has no vouch
+  step yet.
+- **To publish:** open the pull request into `dev` with the security review in its body
+  (`src/domains/portal.ts` changed), merge it, and tag the merge commit `dev/v18.43.0`
+  once Application API v2.96.0 is on the dev tier: against v2.95.1 every sign-in and
+  refresh of this release fails on the selection. Test and prod follow their Application
+  API with `promote.mjs`. CrowdyCPP and CrowdyPy carry the same calls.
 
 **18.42.0: the open fleet sessions listed, recorded voxel edits counted and removed, a lost
 refresh sent again, a request path that re-discovers, and the address a refresh answers
@@ -469,9 +540,9 @@ servers v0.50.3). Four parts:
 - **The hub server role** (`src/domains/exec.ts`): `ExecConnection.callAs` / `callAsRaw` (client
   frame `0x05`, `rid:u32 player:u64 …`), `openAsServer`, `isServer`; refused locally `Denied` on any
   other connection, because a gateway closes one that sends the frame. `player` is the user id
-  (`FleetCarryResult.userId`). `test/unit/fixtures/exec-client-frames.json` is ck-exec 0.25.0's
-  copy, byte for byte (three call-as cases); CrowdyCPP's copy still holds its own
-  three until it takes ck-exec's.
+  (`FleetCarryResult.userId`). `test/unit/fixtures/exec-client-frames.json` is ck-exec's
+  copy, byte for byte (0.25.0's three call-as cases, and since 18.43.0 the vouch cases of
+  0.27.0); CrowdyCPP's copy still holds its own three until it takes ck-exec's.
 - **The wire codecs** (`src/fleet-wire.ts`, pure, exported from the root entry): 49 and 50 are
   built by `serializeLongSpatial`, the one writer of the layout; a carried player's message is any
   existing serializer with `carriedPlayerContext` (the player's id in the tail, the fleet token as
@@ -1650,7 +1721,7 @@ reference consumer of the hosted flow.
 | Direct player-to-player | `udp.sendSingleActorMessage` |
 | Age, documents, the player gate | `auth.register` (`birthDate`, `country`, `parentalConfirmation`), `auth.recordPlayerAge`, `auth.playerLegalDocuments` / `appRequiredDocuments` / `recordPlayerConsents`; refusals `territoryNotSupportedOf`, `ageRequiredOf`, `ageRequirementNotMetOf`, `legalAcceptanceRequiredOf`, `safetyLogRequiredOf` |
 | A player's voice/video scopes, contacts, blocks, reports | `safety.*` (app token); the recording notice from `apps.recording`; moderators `moderation.*`; a hub checks ck-exec's `players.blocked` before relaying one player's words |
-| An organization's own game servers (18.40.0; an operator switches fleet sessions on for the organization) | `fleetSessions.open` / `refresh` / `close` / `list` and `exec.connectAsServer` / `callAs` with the org token; `FleetSession` from `@crowdedkingdoms/crowdyjs/fleet` carries the server's players. Server side only: never in a page or a game client. An admin's session (`manage_players`) may `list` and `close` from a page (18.42.0) |
+| An organization's own game servers (18.40.0; an operator switches fleet sessions on for the organization) | `fleetSessions.open` / `refresh` / `close` / `list` and `exec.connectAsServer` / `callAs` with the org token; `FleetSession` from `@crowdedkingdoms/crowdyjs/fleet` carries the server's players. Server side only: never in a page or a game client. An admin's session (`manage_players`) may `list` and `close` from a page (18.42.0). Where the app requires a player's pass for `callAs` (`exec.setCallAsPolicy`, 18.43.0), the server shows it with `ExecConnection.vouch` |
 | A world's recorded edits, counted and cleared (18.42.0; `manage_apps`, an app token) | `voxels.count`, `voxels.delete` (a dry run unless `dryRun: false`), `voxels.deleteUntilComplete` |
 | Save / characters / teleport | `state.*`; `avatars.*`; `teleport.request` |
 | Version / capability | `serverStatus.gameClientBootstrap(appId)` |
