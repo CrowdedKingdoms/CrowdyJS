@@ -1747,6 +1747,10 @@ type AppTokenResponse {
   The app's runtime gate when the token was minted. A token is issued for a paused app too, so a client can read status and reason and tell the player the world is paused; realtime sends and hub calls are refused until status is ACTIVE again. Null only when the gate could not be read.
   """
   runtimeGate: AppRuntimeGate
+  """
+  A player pass for the user and app of this token: a signed statement from Crowded Kingdoms that this player is signed in to this app. It expires when the token does, and each refresh answers a new one. Your game server shows it on its hub connection, and an app that requires a pass (setExecCallAsPolicy) then accepts the hub calls the server makes for the player. A pass signs nobody in and opens no connection. Keep it on your servers. Null when hubs are not set up on this tier.
+  """
+  playerPass: String
 }
 
 """
@@ -3042,6 +3046,32 @@ type ExecModListing {
   clientTickIntervalMs: Int
   createdAt: DateTime!
   delistedAt: DateTime
+}
+
+"""
+An app's choice of whether a hub call a game server makes for a player needs that player's pass.
+"""
+type ExecCallAsPolicy {
+  """The app (BigInt as a decimal string)."""
+  appId: BigInt!
+  """
+  True when a hub call a game server makes for a player is refused unless the server has shown that player's pass on its connection. False, the default, when the hubs take the server's word for the player it names.
+  """
+  requiresPass: Boolean!
+}
+
+"""
+A player pass and when it expires. A pass is a signed statement from Crowded Kingdoms that a player is signed in to an app.
+"""
+type PlayerPass {
+  """
+  The pass. Your game server shows it on its hub connection, and an app that requires a pass (setExecCallAsPolicy) then accepts the hub calls the server makes for the player. It signs nobody in and opens no connection. Keep it on your servers.
+  """
+  pass: String!
+  """
+  When the pass expires: the expiry of the app token you called with. After a refresh, read playerPass in the answer of refreshAppToken, or call this again with the new token.
+  """
+  expiresAt: DateTime!
 }
 
 """
@@ -8770,6 +8800,17 @@ type Query {
     modId: String!
   ): ExecModClientArtifact!
   """
+  APP TOKEN ONLY. A player pass for the app token you call with: for that token's player and app, expiring when the token does. Use it when your game server was given a player's token without the answer the token came in. Every field that answers an app token already answers a pass with it (playerPass on that answer), so a server that keeps those answers does not need this. Send the player's token as the bearer. A session token is refused with APP_TOKEN_REQUIRED and an org token with ORG_TOKEN_NOT_ALLOWED. A player whose access to the app has ended is refused with the reason, as at sign-in. Read-only.
+  """
+  playerPass: PlayerPass!
+  """
+  Whether a hub call a game server makes for a player needs that player's pass (setExecCallAsPolicy). False for an app that has not chosen, and for an app with no hubs deployed. Requires manage_apps on the app, with a session (super-admins bypass). Read-only.
+  """
+  execCallAsPolicy(
+    """The app (BigInt as a decimal string)."""
+    appId: BigInt!
+  ): ExecCallAsPolicy! @requiresPermission(scope: "app", permission: "manage_apps", scopeArg: "appId")
+  """
   Read the current first-class ownership record for a grid. Requires authentication. Returns null when the grid has no current/unexpired owner. Player server code always resolves its execution identity from this record.
   """
   gridOwnership(
@@ -11226,6 +11267,10 @@ type Mutation {
     authorId: BigInt!
   ): Boolean!
   """
+  Choose whether a hub call your game server makes for a player needs that player's pass. A game server holds one hub connection for itself (execConnectAsServer) and can make a call for a player it names. By default the hubs take the server's word for who that player is. With requiresPass true, the call is refused (PASS_REQUIRED) unless the server has shown that player's pass on its connection: the playerPass that came with the player's app token, at sign-in and at each refresh. Use it when people play the app with their own Crowded Kingdoms accounts, so that holding your org token is not enough to act for them in your hubs. Turn it on after your servers show passes: from then on, a call for a player without one is refused. The change reaches the hubs within about a minute and needs no deploy. The app must have hubs deployed (NOT_FOUND otherwise). On a tier whose hubs do not check passes yet, requiresPass true is refused with FEATURE_DISABLED and nothing changes; false is always accepted. If the answer is another error, read execCallAsPolicy and call again. Requires manage_apps on the app, with a session (super-admins bypass). An org token and an app token are refused.
+  """
+  setExecCallAsPolicy(input: SetExecCallAsPolicyInput!): ExecCallAsPolicy! @requiresPermission(scope: "app", permission: "manage_apps", scopeArg: "input.appId")
+  """
   Assign first-class title for an unowned grid to one user. P1 studio/bootstrap path; marketplace acquisition supersedes it later. Requires app-admin ('manage_apps'). Assigns title only: permissions must be granted explicitly.
   """
   assignGridOwnership(
@@ -13504,6 +13549,18 @@ input ExecStudioSourceInput {
   The project revision the crate is, at most the project’s current `revision`.
   """
   revision: BigInt!
+}
+
+"""
+An app's choice of whether a hub call a game server makes for a player needs that player's pass.
+"""
+input SetExecCallAsPolicyInput {
+  """The app (BigInt as a decimal string)."""
+  appId: BigInt!
+  """
+  True to refuse a hub call a game server makes for a player whose pass it has not shown. False to take the server's word, as before.
+  """
+  requiresPass: Boolean!
 }
 
 input AssignGridOwnershipInput {

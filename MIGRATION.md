@@ -120,6 +120,54 @@ super-admin's session). There is no SDK replacement.
 `dev`'s SDL after #417 merged (`npm run schema:sync:paths -- --schema <that schema.gql>`, then
 `npm run codegen`).
 
+## 18.43.0: the player pass
+
+This release needs Application API v2.96.0 or later, because every call that answers an app
+token now selects `playerPass`. Nothing was removed and no call changed its arguments. A
+game needs a change only if its organization runs game servers that make hub calls for
+players (`callAs`) and it wants those calls checked.
+
+1. **Every app-token answer carries `playerPass`.** `portal.mintAppToken`, `exchangeCode`,
+   `refresh`, `exchangeManagedPlayerAssertion`, and `signInWithMinecraft` return
+   `AppTokenResponse.playerPass`: a signed statement from Crowded Kingdoms that this
+   player is signed in to this app. It expires when the token does, and each refresh
+   answers a new one. It is null when hubs are not set up on the tier. These calls needed
+   Application API v2.90.0 through 18.42.0 and need v2.96.0 now: an earlier API refuses the
+   selection. A pass signs nobody in. Keep it on your servers and out of your logs.
+2. **`portal.playerPass()` answers a pass for a token in hand.** It returns `{ pass,
+   expiresAt }` (`PlayerPass`) for the app token the client holds. Use it when your server
+   was given a player's token without the answer it came in. The SDK sends whatever token
+   the client holds, and the Application API refuses another kind: a session token with
+   `APP_TOKEN_REQUIRED` (`appTokenRequiredOf`), an org token with `ORG_TOKEN_NOT_ALLOWED`.
+3. **`ExecConnection.vouch(player, pass)` shows a pass on a server connection.** It
+   resolves `{ ok: true }`, or `{ ok: false, error }` with the refusal
+   (`ExecVouchResult`). It needs hub servers on ck-exec 0.27.0. The SDK never vouches by
+   itself, because a hub server before 0.27.0 ends a session that is sent a message it does
+   not know. A pass belongs to the connection: vouch again for each player after a
+   reconnect (`onReconnect`) and after each refresh of the player's token.
+4. **Two refusals are readable on `CrowdyExecError`.** `passRequired` is true for a
+   `callAs` (or `callAsRaw`) that an app refused for want of a pass. `passInvalid` is true
+   for a vouch whose pass was not taken. Both are `Denied`, and the message starts with
+   `PASS_REQUIRED: ` or `PASS_INVALID: ` (`EXEC_PASS_REQUIRED`, `EXEC_PASS_INVALID`). Code
+   that treated every `Denied` from `callAs` as final can read `passRequired`, vouch, and
+   call again.
+5. **`exec.callAsPolicy(appId)` and `exec.setCallAsPolicy({ appId, requiresPass })` read
+   and set whether an app requires a pass.** Both need `manage_apps` on the app, with a
+   person's session. Off is the default, and with it off nothing changes. Turn it on after
+   your servers vouch. `setCallAsPolicy` answers `NOT_FOUND` for an app with no hubs
+   deployed, and `FEATURE_DISABLED` for `requiresPass: true` on a tier whose hub servers do
+   not check passes yet.
+6. **Not in this release.** A sign-out does not end a pass, and neither does access that
+   is taken away: a pass stays good until it expires, 30 minutes at most.
+
+The README's
+[A call for a player can require the player's pass](README.md#a-call-for-a-player-can-require-the-players-pass)
+has the example and the rules.
+
+New exports: `PlayerPass`, `ExecVouchResult`, `ExecCallAsPolicy`, `EXEC_PASS_REQUIRED`,
+`EXEC_PASS_INVALID`, `EXEC_PASS_MAX_BYTES`, `APP_TOKEN_REQUIRED_CODE`, and
+`appTokenRequiredOf`. `ExecClientFrame` gains the `vouch` kind.
+
 ## 18.42.0: open fleet sessions listed, recorded edits counted and removed, and a client that finds another address
 
 This release needs Application API v2.95.0 or later, because `managedPlayers.settings`
@@ -239,8 +287,10 @@ and 11.
    - An address the client could not reach in the last five minutes is not followed, and
      neither is one that fails the rule of point 11.
    - The rule is made for Application API v2.95.1 and later. An earlier API answers a
-     refresh with another instance in service most of the time, and following it is
-     harmless: each such address serves the app.
+     refresh with the instance that has the fewest realtime connections, another one most
+     of the time. Each such address serves the app, but clients that only make requests are
+     not counted, so they can all be sent to one instance: set `followRefreshAddress: false`
+     on such clients against an older API.
    - Code that moved a client itself after a refresh
      (`client.graphql.setEndpoint(refreshed.applicationApiUrl)`) can stop.
 10. **Every send of one refresh goes to one address.** `portal.refresh()` reads the

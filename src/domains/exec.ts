@@ -61,6 +61,10 @@ import {
   ExecRevokeAuthorTrustDocument,
   ExecRevokeClientModConsentDocument,
   ExecSetEnabledDocument,
+  ExecCallAsPolicyDocument,
+  type ExecCallAsPolicyQuery,
+  SetExecCallAsPolicyDocument,
+  type SetExecCallAsPolicyInput,
   ExecRestartTypeDocument,
   ExecStartersDocument,
   ExecTrustAuthorDocument,
@@ -128,6 +132,16 @@ const RETRYABLE: ReadonlySet<ExecStatus> = new Set([
 const RETRY_IN = /retry in (\d+) ms/;
 
 /**
+ * How a `Denied` reply starts when an app that requires a player's pass refuses a call-as for
+ * want of one (ck-exec 0.27.0). The sentence after the colon may change: match the code.
+ */
+export const EXEC_PASS_REQUIRED = 'PASS_REQUIRED';
+/** How a `Denied` reply to a vouch starts when the gateway did not take the pass (ck-exec 0.27.0). */
+export const EXEC_PASS_INVALID = 'PASS_INVALID';
+/** The most bytes a pass may have in a vouch frame: a host does not read a longer one, and ends the session. */
+export const EXEC_PASS_MAX_BYTES = 2_048;
+
+/**
  * A call, subscription or connection that ck-exec refused or could not complete.
  * `status` is the platform's (`AppError` carries the handler's own message);
  * `retryable` says whether trying again later can succeed.
@@ -136,6 +150,11 @@ const RETRY_IN = /retry in (\d+) ms/;
  * limit (120 calls per 10 s per player and app on a host) as `Busy` with a message
  * starting `rate limited`: `rateLimited` is then true and `retryAfterMs` says how long
  * to wait. Calling again sooner is refused again and does not shorten the wait.
+ *
+ * Two refusals about a player's pass (ck-exec 0.27.0) are `Denied` with a code at the start
+ * of the message: `passRequired` (a call-as for a player whose pass the server has not
+ * shown, in an app that requires one: vouch for the player, then call again) and
+ * `passInvalid` (a vouch whose pass the gateway did not take: get the player's current pass).
  */
 export class CrowdyExecError extends CrowdyError {
   readonly status: ExecStatus;
@@ -147,10 +166,23 @@ export class CrowdyExecError extends CrowdyError {
    * below 0 or above `MAX_RETRY_AFTER_WAIT_MS` (30 s), whatever the gateway's text said.
    */
   readonly retryAfterMs: number | undefined;
+  /**
+   * `Denied` with a message that starts `PASS_REQUIRED: `: the app requires a player's pass
+   * for a call-as, and this connection holds no live pass for the player. Call
+   * {@link ExecConnection.vouch} with the player's current pass, then make the call again.
+   */
+  readonly passRequired: boolean;
+  /**
+   * `Denied` with a message that starts `PASS_INVALID: `: the gateway did not take the pass
+   * a vouch showed (expired, for another player, app or organization, or not a pass).
+   */
+  readonly passInvalid: boolean;
 
   constructor(status: ExecStatus, message: string, cause?: unknown) {
     super({ message: `${status}: ${message}`, cause });
     this.status = status;
+    this.passRequired = status === 'Denied' && message.startsWith(`${EXEC_PASS_REQUIRED}: `);
+    this.passInvalid = status === 'Denied' && message.startsWith(`${EXEC_PASS_INVALID}: `);
     this.retryable = RETRYABLE.has(status);
     this.rateLimited =
       status === 'RateLimited' || (status === 'Busy' && message.startsWith('rate limited'));
@@ -193,7 +225,26 @@ export type ExecClientFrame =
       key: string;
       method: string;
       payload: Uint8Array;
+    }
+  /**
+   * An organization's game server shows a player's pass (client frame `0x06`, ck-exec
+   * 0.27.0): `rid:u32 player:u64 pass:str16`, nothing after the pass. A gateway takes it only
+   * on a server connection, and a host before 0.27.0 ends a session that sends it. `pass` is
+   * the Application API's `playerPass`, as it was received, {@link EXEC_PASS_MAX_BYTES} at most.
+   */
+  | {
+      kind: 'vouch';
+      rid: number;
+      player: bigint | number | string;
+      pass: string;
     };
+
+/**
+ * What {@link ExecConnection.vouch} resolves with: the gateway took the pass, or the reply
+ * that refused it, as the error a call would have thrown (`error.passInvalid`,
+ * `error.status`, `error.retryAfterMs`).
+ */
+export type ExecVouchResult = { ok: true } | { ok: false; error: CrowdyExecError };
 
 /** A message from a gateway to a client. */
 export type ExecServerFrame =
@@ -287,7 +338,28 @@ export function encodeExecFrame(f: ExecClientFrame): Uint8Array {
         .str16(f.key, 'key')
         .str8(f.method, 'method')
         .finish(f.payload);
+    case 'vouch':
+      return w.u8(0x06).u32(f.rid).u64(execPlayerId(f.player)).str16(execPass(f.pass), 'pass').finish();
   }
+}
+
+/**
+ * A pass as a vouch frame carries it. What is not a pass is described and never shown: a pass
+ * is a credential, and messages are logged.
+ */
+function execPass(pass: unknown): string {
+  if (typeof pass !== 'string' || pass.length === 0) {
+    throw new TypeError(
+      `pass must be the player's playerPass, a string, and was ${
+        typeof pass === 'string' ? 'an empty string' : pass === null ? 'null' : `a value of type ${typeof pass}`
+      }`,
+    );
+  }
+  const bytes = utf8.encode(pass).length;
+  if (bytes > EXEC_PASS_MAX_BYTES) {
+    throw new RangeError(`pass is ${bytes} bytes, and a pass is ${EXEC_PASS_MAX_BYTES} bytes at most`);
+  }
+  return pass;
 }
 
 const U64_MAX = (1n << 64n) - 1n;
@@ -945,6 +1017,19 @@ export class ExecConnection {
 
   /** Sends a call or call-as frame with the one retry {@link callRaw} describes. */
   private async callFrame(frame: ExecClientFrame, options: { timeoutMs?: number }): Promise<Uint8Array> {
+    const reply = await this.replyTo(frame, options);
+    const status = execStatus(reply.status);
+    if (status !== 'Ok') {
+      throw new CrowdyExecError(status, fromUtf8Lossy(reply.payload));
+    }
+    return reply.payload;
+  }
+
+  /**
+   * Sends a frame and returns its reply, whatever its status, trying once more on a fresh
+   * connection after a closed connection or a `Moved` reply.
+   */
+  private async replyTo(frame: ExecClientFrame, options: { timeoutMs?: number }): Promise<Reply> {
     const recovers = this.options.reconnect !== false;
     let reply: Reply;
     try {
@@ -957,11 +1042,7 @@ export class ExecConnection {
       await this.redial(reply.ws);
       reply = await this.request(frame, options.timeoutMs);
     }
-    const status = execStatus(reply.status);
-    if (status !== 'Ok') {
-      throw new CrowdyExecError(status, fromUtf8Lossy(reply.payload));
-    }
-    return reply.payload;
+    return reply;
   }
 
   /**
@@ -988,6 +1069,11 @@ export class ExecConnection {
    * user id (`FleetCarryResult.userId`), as a `bigint`, a decimal string or a safe integer;
    * 0 makes the call the server's own, as {@link callRaw} does. Replies, timeouts and the one
    * retry after a lost connection or a `Moved` reply are those of {@link callRaw}.
+   *
+   * An app may require the player's pass for this call (`exec.setCallAsPolicy`, ck-exec
+   * 0.27.0). Then a call for a player whose pass this connection has not been shown, or
+   * whose pass has expired, is refused before any handler runs: `Denied` with
+   * `error.passRequired` true. Show the pass with {@link vouch}, then call again.
    * @throws {CrowdyExecError} `Denied`, with nothing sent, on a connection that is not a
    *   server's: a gateway closes such a connection when it is sent this frame.
    */
@@ -1027,6 +1113,56 @@ export class ExecConnection {
     const payload = encode(execWireIntegers(args ?? null), { useBigInt64: true });
     const reply = await this.callAsRaw(player, nodeType, key, method, payload, options);
     return decode(reply, this.options.decode) as T;
+  }
+
+  /**
+   * Shows the gateway a player's pass, on a server connection (client frame `0x06`, ck-exec
+   * 0.27.0). A pass is the Application API's signed statement that this player is signed in
+   * to this app: `playerPass` on every answer that carries an app token, or
+   * `portal.playerPass()` for a token in hand. An app that requires a pass
+   * (`exec.setCallAsPolicy`) then takes this connection's {@link callAs} calls for the
+   * player until the pass expires. An app that does not require one takes them anyway.
+   *
+   * - **The SDK never vouches by itself. You call this.** A host before ck-exec 0.27.0 ends
+   *   a session that is sent a frame it does not know, so vouch only where the hubs check
+   *   passes: `exec.setCallAsPolicy({ appId, requiresPass: true })` succeeds only there.
+   * - **A pass belongs to the connection.** Vouch again for each player after a reconnect
+   *   ({@link onReconnect}), and after each refresh of the player's token, with the pass
+   *   the refresh answered. A later vouch for a player replaces the earlier one.
+   * - **A pass expires with the app token it came with,** 30 minutes at most. A call-as
+   *   after that is refused `passRequired` until you vouch with a newer pass.
+   * - **A vouch counts as 4 calls** of the connection's call budget.
+   *
+   * It resolves with the gateway's reply: `{ ok: true }`, or `{ ok: false, error }` for a
+   * reply that refused it, where `error.passInvalid` is true when the gateway did not take
+   * the pass. The pass is sent as you give it and appears in no error message.
+   *
+   * @param player - The player's user id, as {@link callAs} takes it.
+   * @param pass - The player's pass, {@link EXEC_PASS_MAX_BYTES} bytes at most.
+   * @param options - `timeoutMs`: how long to wait for the reply.
+   * @throws {CrowdyExecError} `Denied`, with nothing sent, on a connection that is not a
+   *   server's; `Unavailable` or `DeadlineExceeded` when no reply came. The gateway may
+   *   have taken the pass all the same: vouch again, which replaces the earlier one.
+   * @throws {TypeError} | {RangeError} with nothing sent, for a pass that is not a string, is
+   *   empty or is longer than {@link EXEC_PASS_MAX_BYTES}, and for a player that is not a
+   *   user id.
+   */
+  async vouch(
+    player: bigint | number | string,
+    pass: string,
+    options: { timeoutMs?: number } = {},
+  ): Promise<ExecVouchResult> {
+    if (!this.server) {
+      throw new CrowdyExecError(
+        'Denied',
+        "vouch is for an organization's game server: connect with exec.connectAsServer",
+      );
+    }
+    const frame: ExecClientFrame = { kind: 'vouch', rid: 0, player: execPlayerId(player), pass: execPass(pass) };
+    const reply = await this.replyTo(frame, options);
+    const status = execStatus(reply.status);
+    if (status === 'Ok') return { ok: true };
+    return { ok: false, error: new CrowdyExecError(status, fromUtf8Lossy(reply.payload)) };
   }
 
   /**
@@ -1288,6 +1424,9 @@ export type ExecAppStatus = Omit<ExecAppStatusFieldsFragment, '__typename'>;
  */
 export type OrgComputeCeiling = Omit<OrgComputeCeilingQuery['orgComputeCeiling'], '__typename'>;
 /** What {@link ExecAPI.restartType} did: the node type and how many running instances it stopped. */
+/** An app's choice of whether a call-as needs the player's pass ({@link ExecAPI.callAsPolicy}). */
+export type ExecCallAsPolicy = Omit<ExecCallAsPolicyQuery['execCallAsPolicy'], '__typename'>;
+
 export interface ExecRestartResult {
   nodeType: string;
   stopped: number;
@@ -1520,7 +1659,9 @@ export class ExecAPI {
    * Connects the organization's game server to the app's hubs as itself (ck-exec 0.25.0):
    * one connection for each game server. Its plain calls are the server's own
    * (`Caller::Org { player: None }` in a hub) and {@link ExecConnection.callAs} makes a call
-   * for one of the organization's players. It may call and subscribe to any node type of the
+   * for one of the organization's players. Where the app requires a player's pass for that
+   * ({@link setCallAsPolicy}), the server shows it first with {@link ExecConnection.vouch}.
+   * It may call and subscribe to any node type of the
    * app, has its own budget of 2,000 calls a second, and a hub it places counts toward no
    * player's limit. The same connection as {@link connect}: it dials only a gateway
    * {@link execGatewayRefusal} passes, and reconnects with a fresh server connect token.
@@ -1586,6 +1727,40 @@ export class ExecAPI {
   async orgComputeCeiling(orgId: string): Promise<OrgComputeCeiling> {
     const data = await this.graphql.request(OrgComputeCeilingDocument, { orgId });
     return strip(data.orgComputeCeiling);
+  }
+
+  /**
+   * Whether a hub call the organization's game server makes for a player
+   * ({@link ExecConnection.callAs}) needs that player's pass (`execCallAsPolicy`; 18.43.0,
+   * Application API v2.96.0). `requiresPass` is false for an app that has not chosen, and
+   * for an app with no hubs deployed. Requires `manage_apps` on the app, with a person's
+   * session: an org token and an app token are refused.
+   */
+  async callAsPolicy(appId: string): Promise<ExecCallAsPolicy> {
+    const data = await this.graphql.request(ExecCallAsPolicyDocument, { appId });
+    return strip(data.execCallAsPolicy);
+  }
+
+  /**
+   * Chooses whether a call-as needs the player's pass (`setExecCallAsPolicy`; 18.43.0,
+   * Application API v2.96.0). By default the hubs take the game server's word for the player
+   * a call names. With `requiresPass: true` a call-as is refused (`passRequired`) unless the
+   * server has shown that player's pass on its connection ({@link ExecConnection.vouch}).
+   * Use it when people play the app with their own Crowded Kingdoms accounts, so that
+   * holding the organization's org token is not enough to act for them in the app's hubs.
+   *
+   * **Turn it on after your servers vouch:** from then on a call for a player without a
+   * pass is refused. The change reaches the hubs within about a minute and needs no deploy.
+   * Requires `manage_apps` on the app, with a person's session: an org token and an app
+   * token are refused, so a server's credential cannot switch the requirement off.
+   *
+   * @throws {CrowdyGraphQLError} `NOT_FOUND` for an app with no hubs deployed;
+   *   `FEATURE_DISABLED` when `requiresPass` is true and the hub servers of the tier do not
+   *   check passes yet (nothing is changed; `false` always works).
+   */
+  async setCallAsPolicy(input: SetExecCallAsPolicyInput): Promise<ExecCallAsPolicy> {
+    const data = await this.graphql.request(SetExecCallAsPolicyDocument, { input });
+    return strip(data.setExecCallAsPolicy);
   }
 
   /**

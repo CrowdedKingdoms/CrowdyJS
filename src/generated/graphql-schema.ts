@@ -1368,6 +1368,8 @@ export type AppTokenResponse = {
   gameTokenId: Scalars['String']['output'];
   /** Browser launch URL for this app (where the player's browser plays it), if configured. */
   launchUrl: Maybe<Scalars['String']['output']>;
+  /** A player pass for the user and app of this token: a signed statement from Crowded Kingdoms that this player is signed in to this app. It expires when the token does, and each refresh answers a new one. Your game server shows it on its hub connection, and an app that requires a pass (setExecCallAsPolicy) then accepts the hub calls the server makes for the player. A pass signs nobody in and opens no connection. Keep it on your servers. Null when hubs are not set up on this tier. */
+  playerPass: Maybe<Scalars['String']['output']>;
   /** The app's runtime gate when the token was minted. A token is issued for a paused app too, so a client can read status and reason and tell the player the world is paused; realtime sends and hub calls are refused until status is ACTIVE again. Null only when the gate could not be read. */
   runtimeGate: Maybe<AppRuntimeGate>;
   /** Opaque app-scoped gameplay token. Send to the target app's Application API as `Authorization: Bearer <token>` (and in the realtime `connectionParams`). Do NOT send it to the Management API for anything other than `me`/`refreshAppToken`. */
@@ -4153,6 +4155,15 @@ export type ExecBuildInput = {
   crates: Array<ExecBuildCrateInput>;
 };
 
+/** An app's choice of whether a hub call a game server makes for a player needs that player's pass. */
+export type ExecCallAsPolicy = {
+  __typename?: 'ExecCallAsPolicy';
+  /** The app (BigInt as a decimal string). */
+  appId: Scalars['BigInt']['output'];
+  /** True when a hub call a game server makes for a player is refused unless the server has shown that player's pass on its connection. False, the default, when the hubs take the server's word for the player it names. */
+  requiresPass: Scalars['Boolean']['output'];
+};
+
 /** Where and how a game client connects to ck-exec, the hub-and-spoke execution service. Open a WebSocket to `{gatewayUrl}/v1/connect?token={token}` before `expiresAt`. */
 export type ExecConnection = {
   __typename?: 'ExecConnection';
@@ -6001,6 +6012,8 @@ export type Mutation = {
   setCrowdyStudioAgentPolicy: CrowdyStudioAgentPolicy;
   /** Sets the per-user early-access override flag, forcing early access on or off regardless of the global free-play window. Requires a super-admin bearer game token (and the management API enabled). */
   setEarlyAccessOverride: User;
+  /** Choose whether a hub call your game server makes for a player needs that player's pass. A game server holds one hub connection for itself (execConnectAsServer) and can make a call for a player it names. By default the hubs take the server's word for who that player is. With requiresPass true, the call is refused (PASS_REQUIRED) unless the server has shown that player's pass on its connection: the playerPass that came with the player's app token, at sign-in and at each refresh. Use it when people play the app with their own Crowded Kingdoms accounts, so that holding your org token is not enough to act for them in your hubs. Turn it on after your servers show passes: from then on, a call for a player without one is refused. The change reaches the hubs within about a minute and needs no deploy. The app must have hubs deployed (NOT_FOUND otherwise). On a tier whose hubs do not check passes yet, requiresPass true is refused with FEATURE_DISABLED and nothing changes; false is always accepted. If the answer is another error, read execCallAsPolicy and call again. Requires manage_apps on the app, with a session (super-admins bypass). An org token and an app token are refused. */
+  setExecCallAsPolicy: ExecCallAsPolicy;
   /** Operator only. Sets when the free-tier card requirement starts on this tier (or switches it off), the grace for organizations created before then and the grace every organization has from its creation, and records each change in billing_rate_changes (scope SHARED, metric free_tier_card). The usage gate applies it within about a minute. */
   setFreeTierCardRequirement: FreeTierCardRequirement;
   /** Operator only. Sets the first month free tier levels size organizations' pools on this tier (the first instant of a UTC month), or stops them, and records the change in billing_rate_changes (scope SHARED, metric free_tier_levels). A month whose pools are already open keeps their size. */
@@ -7295,6 +7308,11 @@ export type MutationSetCrowdyStudioAgentPolicyArgs = {
 export type MutationSetEarlyAccessOverrideArgs = {
   userId: Scalars['BigInt']['input'];
   value: Scalars['Boolean']['input'];
+};
+
+
+export type MutationSetExecCallAsPolicyArgs = {
+  input: SetExecCallAsPolicyInput;
 };
 
 
@@ -8648,6 +8666,15 @@ export type PlayerDataExport = {
   userId: Scalars['BigInt']['output'];
 };
 
+/** A player pass and when it expires. A pass is a signed statement from Crowded Kingdoms that a player is signed in to an app. */
+export type PlayerPass = {
+  __typename?: 'PlayerPass';
+  /** When the pass expires: the expiry of the app token you called with. After a refresh, read playerPass in the answer of refreshAppToken, or call this again with the new token. */
+  expiresAt: Scalars['DateTime']['output'];
+  /** The pass. Your game server shows it on its hub connection, and an app that requires a pass (setExecCallAsPolicy) then accepts the hub calls the server makes for the player. It signs nobody in and opens no connection. Keep it on your servers. */
+  pass: Scalars['String']['output'];
+};
+
 /** A player's public profile: what another player's client may show (a nametag, a friends list). Carries nothing private; for your own account read `me`. */
 export type PlayerProfile = {
   __typename?: 'PlayerProfile';
@@ -9149,6 +9176,8 @@ export type Query = {
   execAppStatus: ExecAppStatus;
   /** A ck-exec build's status, compiler log and modules; null when this app has no such build, or it is a player's (a mod's builds are read with `execModBuildStatus`, by the player alone). Builds are kept for 7 days. Requires the org 'view_compute_diagnostics' permission. */
   execBuildStatus: Maybe<ExecBuild>;
+  /** Whether a hub call a game server makes for a player needs that player's pass (setExecCallAsPolicy). False for an app that has not chosen, and for an app with no hubs deployed. Requires manage_apps on the app, with a session (super-admins bypass). Read-only. */
+  execCallAsPolicy: ExecCallAsPolicy;
   /** Calls to each endpoint of an app's ck-exec code over the last minutes, by outcome, with their latency, most called first. Each execution host reports a minute once it ends; counters are kept 7 days. Requires the org 'view_compute_diagnostics' permission. */
   execEndpointStats: Array<ExecEndpointStat>;
   /** The CLIENT halves a grid serves: those of its mods that are switched on, not stopped by the kill ladder, running as the grid's owner and admitted, each with its capability summary and hash and whether you consented to it, and its author's union summary and hash and whether you trust them. Show one prompt per author and call `execTrustAuthor` (or `execConsentClientMod` per CLIENT half), fetch with `execModClientArtifact`, cache by digest, and poll this to stop CLIENT halves that were removed or changed. Requires access to the app. */
@@ -9346,6 +9375,8 @@ export type Query = {
   playerLegalAcceptance: Scalars['Boolean']['output'];
   /** The platform's documents every player accepts before playing, at the versions required now. Show them, with an app's own (appRequiredDocuments), before recordPlayerConsents. Public. */
   playerLegalDocuments: Array<LegalDocument>;
+  /** APP TOKEN ONLY. A player pass for the app token you call with: for that token's player and app, expiring when the token does. Use it when your game server was given a player's token without the answer the token came in. Every field that answers an app token already answers a pass with it (playerPass on that answer), so a server that keeps those answers does not need this. Send the player's token as the bearer. A session token is refused with APP_TOKEN_REQUIRED and an org token with ORG_TOKEN_NOT_ALLOWED. A player whose access to the app has ended is refused with the reason, as at sign-in. Read-only. */
+  playerPass: PlayerPass;
   /** A player's public profile (user id, gamertag, disambiguation), for a game client's nametags and lists. Requires a valid game token. Null when there is no such user. */
   playerProfile: Maybe<PlayerProfile>;
   /** Public profiles (user id, gamertag, disambiguation) for up to 100 user ids in one call, in no particular order; ids with no user are omitted. Requires a valid game token. Use it after batchLookupActors to name everyone in view at once. */
@@ -9869,6 +9900,11 @@ export type QueryExecAppStatusArgs = {
 export type QueryExecBuildStatusArgs = {
   appId: Scalars['BigInt']['input'];
   buildId: Scalars['String']['input'];
+};
+
+
+export type QueryExecCallAsPolicyArgs = {
+  appId: Scalars['BigInt']['input'];
 };
 
 
@@ -11290,6 +11326,14 @@ export type SetCrowdyStudioProviderConsentInput = {
   appId: Scalars['BigInt']['input'];
   /** True to accept, false to revoke. */
   consented: Scalars['Boolean']['input'];
+};
+
+/** An app's choice of whether a hub call a game server makes for a player needs that player's pass. */
+export type SetExecCallAsPolicyInput = {
+  /** The app (BigInt as a decimal string). */
+  appId: Scalars['BigInt']['input'];
+  /** True to refuse a hub call a game server makes for a player whose pass it has not shown. False to take the server's word, as before. */
+  requiresPass: Scalars['Boolean']['input'];
 };
 
 /** A change to the free-tier card requirement: its start, off, the grace for organizations created before the start, or the grace every organization has from its creation. */
