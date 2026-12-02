@@ -1,6 +1,7 @@
 /**
- * Wire codecs for a fleet session (realtime servers v0.50.3): one realtime session an
- * organization's game server opens for itself, in which it carries the players who are on it.
+ * Wire codecs for a fleet session (realtime servers v0.50.3; the named refusal and
+ * `FLEET_PLAYER_CHANGED` need v0.52.0): one realtime session an organization's game server
+ * opens for itself, in which it carries the players who are on it.
  *
  * Pure functions with no I/O: they build and read bytes and compute HMACs with WebCrypto, so
  * they run in any JavaScript runtime. `FleetSession` (`@crowdedkingdoms/crowdyjs/fleet`) is
@@ -19,8 +20,9 @@
  *   `FLEET_CARRY` (49), `FLEET_RELEASE` (50) and `CLIENT_ACTOR_HEARTBEAT` (26, with no actor).
  *
  * What it receives is read by {@link parseFleetDatagram}, which verifies before it returns:
- * `FLEET_CARRY_RESULT` (51), `FLEET_RELEASED` (52) and `FLEET_DELIVERY` (53) in both of their
- * forms, plain notifications, and the control frames that move or end the session.
+ * `FLEET_CARRY_RESULT` (51), `FLEET_RELEASED` (52), `FLEET_DELIVERY` (53) and
+ * `FLEET_PLAYER_CHANGED` (61) in both of their forms, plain notifications, a refusal in its
+ * three-byte and its named form, and the control frames that move or end the session.
  *
  * All numbers are little endian. Game token ids and user ids are 64-bit and are returned as
  * decimal strings, as the Application API returns them.
@@ -62,6 +64,16 @@ export const FLEET_CARRY_PAYLOAD_BYTES = 48;
 export const FLEET_CARRY_RESULT_BYTES = 18;
 /** `FLEET_RELEASED`: `[1B 52][8B player gameTokenId][1B reason]`. */
 export const FLEET_RELEASED_BYTES = 10;
+/** `FLEET_PLAYER_CHANGED`: `[1B 61][8B player gameTokenId][1B what]`. */
+export const FLEET_PLAYER_CHANGED_BYTES = 10;
+/** A refusal as every session is sent it: `[1B 3][1B sequence][1B errorCode]`. */
+export const FLEET_REFUSAL_BYTES = 3;
+/**
+ * A refusal that names its player: `[1B 3][1B sequence][1B errorCode][8B player gameTokenId]`.
+ * Sent to a fleet session whose capabilities carry `ClientCapability.FLEET_NAMED_REFUSAL`
+ * (realtime servers v0.52.0).
+ */
+export const FLEET_NAMED_REFUSAL_BYTES = 11;
 
 /** `FLEET_CARRY_RESULT`'s status byte. Treat a value not listed as a refusal. */
 export const FleetCarryStatus = {
@@ -85,6 +97,21 @@ export const FleetReleaseReason = {
   SIGN_IN_ENDED: 2,
   /** No gameplay input from the player for the app's idle timeout. */
   IDLE: 5,
+} as const;
+
+/**
+ * The bits of `FLEET_PLAYER_CHANGED`'s `what` byte: what about the carried player changed.
+ * Several may be set. Bits 4 to 7 are reserved: a reader ignores the bits it does not know.
+ */
+export const FleetPlayerChange = {
+  /** The player's teams and channels: memberships and roles. */
+  GROUPS: 1,
+  /** The player's contacts and blocks. */
+  CONTACTS: 2,
+  /** The player's communication settings. */
+  COMM: 4,
+  /** The player's app state. */
+  APP_STATE: 8,
 } as const;
 
 /** `COMMAND_SESSION_RELEASED`'s reason byte. Treat a value not listed as `STALE`. */
@@ -324,6 +351,33 @@ export interface FleetDeliveryFrame {
   notification: UdpNotification;
 }
 
+/**
+ * A `FLEET_PLAYER_CHANGED` (61): something about a carried player changed (realtime servers
+ * v0.52.0). It says what kind of thing changed and nothing of who changed it or the new
+ * value: read what the bits name again from the Application API, with the player's token.
+ */
+export interface FleetPlayerChangedFrame {
+  playerGameTokenId: string;
+  /** {@link FleetPlayerChange} bits, never 0. Bits this build does not know are kept. */
+  what: number;
+}
+
+/** A refusal of one send (`GENERIC_ERROR_MESSAGE`, 3), in either of its forms. */
+export interface FleetRefusalFrame {
+  /** The refused message's sequence number. */
+  sequenceNumber: number;
+  /** The error code byte. */
+  code: number;
+  /** True for the 11-byte form, which names what the refused message was sent for. */
+  named: boolean;
+  /**
+   * The named form only: the game token id in the tail of the refused message, a carried
+   * player's, or `null` when the message was sent under the session's own id. `undefined`
+   * for the three-byte form, which says nothing of it.
+   */
+  playerGameTokenId?: string | null;
+}
+
 function view(bytes: Uint8Array): DataView {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
@@ -354,6 +408,44 @@ export function parseFleetReleased(frame: Uint8Array): FleetReleasedFrame | null
     return null;
   }
   return { playerGameTokenId: view(frame).getBigInt64(1, true).toString(), reason: frame[9] };
+}
+
+/**
+ * Read a `FLEET_PLAYER_CHANGED` (61) frame, `[1B 61][8B player gameTokenId][1B what]`,
+ * 10 bytes exactly, without its HMAC. `null` for a frame that is not one, for any other
+ * length, and for a `what` of 0 (the realtime servers never send that). This does not verify.
+ */
+export function parseFleetPlayerChanged(frame: Uint8Array): FleetPlayerChangedFrame | null {
+  if (frame.length !== FLEET_PLAYER_CHANGED_BYTES || frame[0] !== WireMessageType.FLEET_PLAYER_CHANGED) {
+    return null;
+  }
+  const what = frame[9];
+  if (what === 0) return null;
+  return { playerGameTokenId: view(frame).getBigInt64(1, true).toString(), what };
+}
+
+/**
+ * Read a refusal (`GENERIC_ERROR_MESSAGE`, 3) a fleet session was sent. The length says
+ * which form it is, so a reader never guesses: 3 bytes, `[1B 3][1B sequence][1B errorCode]`,
+ * from a server before v0.52.0, to a session that did not set
+ * `ClientCapability.FLEET_NAMED_REFUSAL`, and from any server until the session's
+ * capabilities have arrived; 11 bytes, the same followed by `[8B player gameTokenId]`,
+ * otherwise. `null` for any other length. This does not verify, and a refusal has no HMAC
+ * of its own: it is as good as the bundle it came in.
+ */
+export function parseFleetRefusal(frame: Uint8Array): FleetRefusalFrame | null {
+  if (frame[0] !== WireMessageType.GENERIC_ERROR_MESSAGE) return null;
+  if (frame.length === FLEET_REFUSAL_BYTES) {
+    return { sequenceNumber: frame[1], code: frame[2], named: false };
+  }
+  if (frame.length !== FLEET_NAMED_REFUSAL_BYTES) return null;
+  const player = view(frame).getBigInt64(3, true);
+  return {
+    sequenceNumber: frame[1],
+    code: frame[2],
+    named: true,
+    playerGameTokenId: player === 0n ? null : player.toString(),
+  };
 }
 
 /**
@@ -395,13 +487,27 @@ export type FleetInbound =
   | ({ kind: 'carryResult' } & FleetCarryResultFrame)
   | ({ kind: 'released' } & FleetReleasedFrame)
   | ({ kind: 'delivery' } & FleetDeliveryFrame)
+  /** `FLEET_PLAYER_CHANGED` (61): something about a carried player changed. */
+  | ({ kind: 'playerChanged' } & FleetPlayerChangedFrame)
   /**
    * A plain notification: state, sent once for the session when at least one carried player
    * may receive it, or a `GenericErrorResponse`. State is returned only verified. `verified`
-   * is false for one thing alone: an error frame (`[3][seq][code]`) that came outside a signed
-   * bundle. It has no room for an HMAC, so nothing shows the realtime server sent it.
+   * is false for one thing alone: an error frame (`[3][seq][code]`, or its named form) that
+   * came outside a signed bundle. It has no room for an HMAC, so nothing shows the realtime
+   * server sent it.
+   *
+   * `named` and `playerGameTokenId` are set only for a refusal in its 11-byte form
+   * ({@link FleetRefusalFrame}): `named` is true, and `playerGameTokenId` is the carried
+   * player the refused message was sent for, or `null` for a message of the session's own.
+   * A three-byte refusal and every other notification carry neither field.
    */
-  | { kind: 'notification'; notification: UdpNotification; verified: boolean }
+  | {
+      kind: 'notification';
+      notification: UdpNotification;
+      verified: boolean;
+      named?: true;
+      playerGameTokenId?: string | null;
+    }
   /** `COMMAND_RECONNECT` (22) or its bound form (44): connect to another realtime server. */
   | { kind: 'reconnect'; bound: boolean }
   /** `COMMAND_SESSION_RELEASED` (28) or its bound form (45), with {@link SessionReleaseReason}. */
@@ -447,8 +553,9 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  * token before returning it. A frame that fails is dropped and counted, never returned.
  *
  * - **`MESSAGE_BUNDLE_SIGNED` (30)**, sent to a session that advertised `BUNDLE_SIGNED`: one
- *   HMAC over the datagram, checked once. Its members, 51 to 53 among them, carry none.
- * - **51, 52 and 53 anywhere else** (alone in the datagram, or a member of a
+ *   HMAC over the datagram, checked once. Its members, 51 to 53 and 61 among them, carry
+ *   none.
+ * - **51, 52, 53 and 61 anywhere else** (alone in the datagram, or a member of a
  *   `MESSAGE_BUNDLE`, 2): each is followed by its own HMAC, its last 32 bytes:
  *   `HMAC-SHA256(key = the fleet token, message = every byte before the HMAC || the fleet
  *   token)`. A session that advertised `BUNDLE_SIGNED` is still sent a `FLEET_DELIVERY` above
@@ -456,8 +563,10 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  * - **A plain long-spatial notification** outside a signed bundle carries its own HMAC
  *   (`containsAuth` 1) and is checked with it. One with no signature is dropped and counted
  *   (`unsigned`).
- * - **An error frame** (`[3][seq][code]`) has no room for an HMAC. It is returned either way,
- *   marked `verified` only when it was a member of a signed bundle.
+ * - **An error frame** (`[3][seq][code]`, 3 bytes, or the same followed by the 8-byte game
+ *   token id the refused message named, 11 bytes) has no room for an HMAC. It is returned
+ *   either way, marked `verified` only when it was a member of a signed bundle. One of any
+ *   other length is malformed.
  * - **Control frames** (22, 28, 44, 45, 46) are always their own datagram, signed over their
  *   leading bytes.
  *
@@ -584,7 +693,8 @@ async function readMember(
   if (
     type === WireMessageType.FLEET_CARRY_RESULT ||
     type === WireMessageType.FLEET_RELEASED ||
-    type === WireMessageType.FLEET_DELIVERY
+    type === WireMessageType.FLEET_DELIVERY ||
+    type === WireMessageType.FLEET_PLAYER_CHANGED
   ) {
     let frame = message;
     if (!inSignedBundle) {
@@ -609,6 +719,10 @@ async function readMember(
       const released = parseFleetReleased(frame);
       if (released) out.messages.push({ kind: 'released', ...released });
       else out.malformed += 1;
+    } else if (type === WireMessageType.FLEET_PLAYER_CHANGED) {
+      const changed = parseFleetPlayerChanged(frame);
+      if (changed) out.messages.push({ kind: 'playerChanged', ...changed });
+      else out.malformed += 1;
     } else {
       const delivery = parseFleetDelivery(frame);
       if (delivery) out.messages.push({ kind: 'delivery', ...delivery });
@@ -619,10 +733,25 @@ async function readMember(
 
   if (type === WireMessageType.GENERIC_ERROR_MESSAGE) {
     // [3][seq][code] has no room for an HMAC: it is as good as the bundle it came in, and a
-    // caller is told which (`verified`).
-    const error = parseNotification(message);
-    if (error) out.messages.push({ kind: 'notification', notification: error, verified: inSignedBundle });
-    else out.malformed += 1;
+    // caller is told which (`verified`). Its length says its form: 3 bytes, or 11 with the
+    // game token id the refused message named. Any other length is not a refusal.
+    const refusal = parseFleetRefusal(message);
+    const error = refusal ? parseNotification(message) : null;
+    if (!refusal || !error) {
+      out.malformed += 1;
+      return;
+    }
+    if (refusal.named) {
+      out.messages.push({
+        kind: 'notification',
+        notification: error,
+        verified: inSignedBundle,
+        named: true,
+        playerGameTokenId: refusal.playerGameTokenId ?? null,
+      });
+    } else {
+      out.messages.push({ kind: 'notification', notification: error, verified: inSignedBundle });
+    }
     return;
   }
 

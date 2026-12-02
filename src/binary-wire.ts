@@ -115,6 +115,9 @@ export const WireMessageType = {
   FLEET_CARRY_RESULT: 51,
   FLEET_RELEASED: 52,
   FLEET_DELIVERY: 53,
+  // A fleet session only (realtime servers v0.52.0): something about a carried player
+  // changed. Sent to a session whose capabilities carry FLEET_PLAYER_NOTICES.
+  FLEET_PLAYER_CHANGED: 61,
   GENERIC_ERROR_MESSAGE: 3,
   CHANNEL_MESSAGE_REQUEST: 17,
   CHANNEL_MESSAGE_NOTIFICATION: 18,
@@ -399,6 +402,20 @@ export const ClientCapability = {
    * its carried players is in range. Off by default: a game server simulates its own players.
    */
   FLEET_OWN_STATE: 8,
+  /**
+   * A fleet session only (realtime servers v0.52.0): every refusal sent to the session is
+   * the 11-byte form, `[3][sequence][errorCode][8B playerGameTokenId]`, which names the
+   * carried player the refused message was sent for (0 for a message of the session's own).
+   * A server before v0.52.0 ignores the bit and sends three bytes; a player's own session
+   * that sets it is served as if it had not.
+   */
+  FLEET_NAMED_REFUSAL: 16,
+  /**
+   * A fleet session only (realtime servers v0.52.0): the session is sent
+   * `FLEET_PLAYER_CHANGED` (61) when something about a player it carries changed. A server
+   * before v0.52.0 ignores the bit and sends no notice.
+   */
+  FLEET_PLAYER_NOTICES: 32,
 } as const;
 
 /** The nonce a session sends with {@link ClientCapability.BOUND_CONTROL}. */
