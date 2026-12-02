@@ -127,7 +127,7 @@ test(
 
     // ---- a game server: one fleet session, and everything it was told ----
     function gameServer(name, opened, config = {}) {
-      const seen = { actors: [], texts: [], errors: [], released: [], carryResults: [], statuses: [], moves: 0, sessionReleased: [], failures: [], sockets: [], datagrams: [], kinds: {}, foreign: [] };
+      const seen = { actors: [], texts: [], errors: [], refused: [], changed: [], released: [], carryResults: [], statuses: [], moves: 0, sessionReleased: [], failures: [], sockets: [], datagrams: [], kinds: {}, foreign: [] };
       const open = nodeFleetSocket();
       const fleet = new FleetSession({
         ...config,
@@ -169,7 +169,11 @@ test(
               where: `app ${n.appId} chunk (${n.chunkX}, ${n.chunkY}, ${n.chunkZ}) distance ${n.distance}`,
             }),
           text: (n, players) => seen.texts.push({ uuid: n.uuid, text: n.text, players }),
-          genericError: (n, verified) => seen.errors.push({ seq: n.sequenceNumber, code: n.errorCode, verified }),
+          // `player` is given only for a refusal in its named form (realtime servers v0.52.0).
+          genericError: (n, verified, _heartbeat, player) =>
+            seen.errors.push({ seq: n.sequenceNumber, code: n.errorCode, verified, player }),
+          sendRefused: (r) => seen.refused.push(r),
+          playerChanged: (c) => seen.changed.push(c),
           carryResult: (r) => seen.carryResults.push(r),
           released: (r) => seen.released.push(r),
           moveOrdered: () => {
@@ -545,6 +549,22 @@ test(
           `UNAUTHORIZED for sequence ${seq} came back in ${Date.now() - sent} ms, verified: ${answer().verified}` +
             (raw ? `; the last datagram that began with 3 was ${raw.length} bytes${raw.hex ? ` (${raw.hex})` : ''}` : '; it arrived inside a bundle'),
         );
+        // Realtime servers from v0.52.0 name the player in the refusal: the id X wrote in the
+        // message's tail, which is a player X does not carry. An earlier server, and any
+        // server before the session's capabilities arrive, sends three bytes and names nobody.
+        if (answer().player !== undefined) {
+          assert.equal(answer().player, String(players[2].gameTokenId), 'the refusal names the player the message was for');
+          if (answer().verified) {
+            const named = x.seen.refused.find((r) => r.sequence === seq);
+            assert.ok(named, 'a verified named refusal reaches sendRefused');
+            assert.equal(named.playerGameTokenId, String(players[2].gameTokenId));
+            assert.equal(named.code, 'UNAUTHORIZED');
+            assert.equal(named.carried, false, 'X does not carry that player');
+          }
+          note('the refusal named its player (11 bytes: realtime servers v0.52.0 or later)');
+        } else {
+          note('the refusal named no player (3 bytes: realtime servers before v0.52.0)');
+        }
         // The forged update reached nobody, and the session was not harmed by sending it.
         await sleep(500);
         assert.equal(servers.Y.seen.actors.filter((a) => a.state === b64('not-mine')).length, 0);

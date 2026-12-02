@@ -37,6 +37,8 @@ export {
   type FleetCarryOutcome,
   type FleetCarryResult,
   type FleetReleased,
+  type FleetSendRefused,
+  type FleetPlayerChanged,
   type FleetSpeakerChange,
 } from './session.js';
 export {
