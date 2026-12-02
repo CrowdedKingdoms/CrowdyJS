@@ -40,6 +40,10 @@ test('client exposes the full management + game sub-client surface', async () =>
     wsUrl: 'wss://game.invalid',
   });
   assertMethods(client, 'client', ['refreshGameplayToken', 'waitForGameplayTokenRefresh']);
+  // The request path's re-discovery (18.42.0).
+  assertMethods(client, 'client', ['rediscoverEndpoint', 'activeAppId']);
+  assertMethods(client.graphql, 'graphql', ['bearer', 'setUnreachableHandler', 'setEndpoint', 'getEndpoint']);
+  assertMethods(client.realtime, 'realtime', ['followEndpoint', 'appId', 'moveToDatacenter']);
 
   // Existing client-facing sub-clients still present.
   for (const k of [
@@ -62,9 +66,12 @@ test('client exposes the full management + game sub-client surface', async () =>
     // An organization's game server (Application API v2.89.0, ck-exec 0.25.0).
     'serverEndpoint', 'connectAsServer',
   ]);
-  // Fleet sessions: the three calls an organization's game server makes with its org token.
+  // Fleet sessions: the calls an organization's game server makes with its org token, and
+  // the list of open sessions (18.42.0), which an admin's session reads too.
   // The realtime session itself is the Node entry point, `@crowdedkingdoms/crowdyjs/fleet`.
-  assertMethods(client.fleetSessions, 'fleetSessions', ['open', 'refresh', 'close']);
+  assertMethods(client.fleetSessions, 'fleetSessions', ['open', 'refresh', 'close', 'list']);
+  // Recorded voxel edits counted and removed (18.42.0, Application API v2.95.0).
+  assertMethods(client.voxels, 'voxels', ['list', 'listByDistance', 'update', 'history', 'rollback', 'count', 'delete', 'deleteUntilComplete']);
   assert.equal(client.admin.fleetSessions, client.fleetSessions, 'admin.fleetSessions aliases client.fleetSessions');
   assert.equal(client.fleetSessions.mint, undefined, 'the org-token sign-in is not wrapped');
   assertMethods(client.crowdyStudio, 'crowdyStudio', [

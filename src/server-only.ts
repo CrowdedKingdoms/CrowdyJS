@@ -61,3 +61,23 @@ export function assertOrganizationServer(what: string): void {
       `game client, and ${why}. Call it from a server your organization runs.`,
   });
 }
+
+/** How an organization's org token starts. */
+const ORG_TOKEN_PREFIX = 'cko_';
+
+/**
+ * For a call that takes an organization's org token or an organization admin's session
+ * (`fleetSessions.list` and `fleetSessions.close`): refuses, as
+ * {@link assertOrganizationServer} does, when the bearer is an org token and the runtime is
+ * not a server's. An admin's session is what a page holds (Studio is one), so with any other
+ * bearer, or none, the call is made and the Application API decides.
+ *
+ * `bearer` is the token the request will carry, read from the transport that sends it
+ * (`GraphQLClient.bearer()`), so the check and the request cannot disagree. `undefined`
+ * means the transport could not say: the call is then refused as an org token's would be.
+ */
+export function assertOrganizationServerForOrgToken(what: string, bearer: string | null | undefined): void {
+  if (bearer === null) return;
+  if (typeof bearer === 'string' && !bearer.startsWith(ORG_TOKEN_PREFIX)) return;
+  assertOrganizationServer(what);
+}

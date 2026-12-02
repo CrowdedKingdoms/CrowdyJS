@@ -1,0 +1,6 @@
+query VoxelUpdateCount($input: VoxelUpdateSelectionInput!) {
+  voxelUpdateCount(input: $input) {
+    edits
+    chunks
+  }
+}

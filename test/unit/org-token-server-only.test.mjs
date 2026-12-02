@@ -96,6 +96,7 @@ test('in a browser\u2019s worker every org-token call is refused before any requ
       'fleetSessions.open': () => client.fleetSessions.open('7'),
       'fleetSessions.refresh': () => client.fleetSessions.refresh({ appId: '7', gameTokenId: '9001' }),
       'fleetSessions.close': () => client.fleetSessions.close({ appId: '7', gameTokenId: '9001' }),
+      'fleetSessions.list': () => client.fleetSessions.list('3'),
       'exec.serverEndpoint': () => client.exec.serverEndpoint('7'),
       'exec.connectAsServer': () => client.exec.connectAsServer('7'),
     };
@@ -111,7 +112,7 @@ test('in a browser\u2019s worker every org-token call is refused before any requ
   `;
   const { stdout } = await run(process.execPath, ['--input-type=module', '-e', script]);
   const { out, requests } = JSON.parse(stdout);
-  for (const name of ['fleetSessions.open', 'fleetSessions.refresh', 'fleetSessions.close', 'exec.serverEndpoint', 'exec.connectAsServer']) {
+  for (const name of ['fleetSessions.open', 'fleetSessions.refresh', 'fleetSessions.close', 'fleetSessions.list', 'exec.serverEndpoint', 'exec.connectAsServer']) {
     assert.match(out[name], /^CrowdyError: /, name);
     assert.match(out[name], new RegExp(`^CrowdyError: ${name.replace('.', '\\.')} takes your organization's org token`), name);
     assert.match(out[name], /never goes into a browser page or a game client/, name);
