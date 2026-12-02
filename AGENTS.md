@@ -30,6 +30,104 @@ directly. So, before adding a wrapper:
   moved: a change after `dev/vX.Y.Z` shipped is a new version (operator, 2026-09-28). The per-release default origin
   (`src/default-origin.ts`) is unaffected: the operator chose to keep it.
 
+**18.44.0, in progress: a fleet session's refusal names its player, and a notice says a
+carried player changed (2026-12-02, branch `feat/fleet-named-refusals-and-notices`; the
+Minecraft mod's MC-36 and MC-37).** This is the first part of 18.44.0. **The version is
+still 18.43.0 and there is no release entry:** schema additions of the Application API's
+next release join this branch before the release pass, which bumps the version, writes the
+README's compatibility row and turns MIGRATION.md's "18.44.0 (draft)" into the release's
+section. It needs realtime servers v0.52.0 for the two new forms, which were on no tier
+when this was built; on an older server nothing changes. The wire is the realtime servers'
+contract for v0.52.0 (`WIRE-v0.52.md` in the workspace's `worktrees/mc-next/`): the only
+description of the servers this was built from.
+
+- **The wire** (`src/binary-wire.ts`, `src/fleet-wire.ts`): `ClientCapability.FLEET_NAMED_REFUSAL`
+  (16) and `FLEET_PLAYER_NOTICES` (32), `WireMessageType.FLEET_PLAYER_CHANGED` (**61**; 54
+  was taken). `parseFleetRefusal` reads a `GENERIC_ERROR_MESSAGE` of **3 or 11 bytes and
+  nothing else**: the length says the form, alone and as a bundle member, so the reader
+  never asks which server it is on. `parseFleetPlayerChanged` reads 61, **10 bytes exactly
+  and a `what` that is not 0**; its envelope and verification are 52's, in the same branch
+  of `readMember`. A wrong length is `malformed`: counted, dropped. Two things are stricter
+  than what was there: a type 3 of 4 bytes or more used to be read as its first 3 (no
+  server sends one), and the reader of 52 still ignores bytes after its tenth where 61's
+  does not (CrowdyCPP's reader of 52 is exact too). **`parseNotification` and
+  `parsePlayerDatagram` are untouched:** a player's own session is never sent either form,
+  and the relay sets neither bit. `FleetInbound` gains `{ kind: 'playerChanged' }`, and a
+  named refusal is the `notification` kind with `named: true` and `playerGameTokenId`
+  (a string, or `null` for id 0); a 3-byte refusal's message has neither field, so it is
+  the object it always was.
+- **The fixture every SDK copies:** `test/unit/fixtures/fleet-v0.52-frames.json`. Its
+  `capabilities`, `refusals` and `playerChanged` cases are the contract's golden bytes
+  (section 7, the client's rows); its `rejected` cases are made from them by the rule each
+  states. `fleet-wire-v052.test.mjs` checks every case twice: against bytes written out
+  with `node:crypto` (`fleet-frames.mjs`) and against the codecs. The contract's vectors
+  for what the Application API sends the realtime servers are left out: they are no
+  client's, and the content policy refuses the name of their key. **The Application API's
+  fixture generator (`binary-wire-fixtures.json`) needs no new case:** its corpus is a
+  player's session through the relay, which is never sent the new forms. The contract's
+  capability vectors carry a uuid of 32 bytes `0x30`; `serializeClientCapabilities` writes
+  32 zero bytes, as it always has, so the test reproduces the vector with
+  `serializeLongSpatial` and holds what the SDK sends to the same layout.
+- **`FleetSession` sets both bits unless told not to** (`namedRefusals`, `playerNotices`,
+  both default true; `setNamedRefusals`, `setPlayerNotices`). An older server stores
+  unknown bits and ignores them. **This is the one line of an existing test that changed:**
+  `fleet-session.test.mjs` pinned the flags word of a default session (`1 | 2 | 8`, now
+  `1 | 2 | 8 | 16 | 32`).
+- **A named refusal** (`dispatchNamedError`). `sentUnder` is now a short list for each of
+  the 256 sequence numbers: the last message, which a 3-byte refusal is matched against
+  exactly as before (`lastSentUnder`, `previousAt`), and the earlier ones still inside the
+  3 seconds a refusal can take (`KEEPALIVE_ANSWER_WAIT_MS`), each with the id in its tail
+  (`tailId`). A named refusal is matched by number and id, so what another player sent
+  under the number does not matter. Order for one frame: `genericError(notification,
+  verified, keepalive, player)` first, always; then, **only when the frame verified and
+  named a player**, either the not-present report (a heartbeat refused `UNAUTHORIZED` for a
+  row the table holds, when every one of that player's messages under the number was a
+  heartbeat for one actor and place: `keepaliveRefused(..., named = true)` skips the
+  `previousAt` rule) or `sendRefused(FleetSendRefused)`. Id 0 is the session's own
+  (`player` null, `ownSendsRefused`) and reports nothing more. A player the table does not
+  hold still reaches `sendRefused`, with `carried: false` and `userId: null`
+  (`sendRefusalsNotCarried`): CrowdyCPP does the same. **No refusal changes a carry or any
+  other state, named or not.** Do not make the session carry again or release on one: a
+  carry takes the player from another session, and most causes of `UNAUTHORIZED` are not
+  about the carry.
+- **A 3-byte refusal is handled as 18.43.0 handled it**, with the bits on or off:
+  `dispatchError` is the old function, `genericError` is called with three arguments, and
+  nothing reaches `sendRefused`. **CrowdyCPP differs here:** its `sendRefused` also fires
+  for a 3-byte refusal when the sequence number can only be one player's (its 0.95 guess).
+  CrowdyJS never had that and this branch did not add it. Measured once (2026-12-02):
+  1,500 random steps for each of 40 seeds, three-byte refusals in every envelope, against
+  18.43.0's build and this branch's with the bits on and off: 21,315 handler calls, 19,040
+  refusals, 1,023 not-present reports and 555,302 datagrams, all the same.
+- **A notice** (`onPlayerChanged`): `playerChanged({ playerGameTokenId, userId, what: {
+  groups, contacts, comm, appState, raw } })`. `playerGameTokenId` is the row's id (the new
+  one while a carry with `replaces` waits and the server still names the old), `userId`
+  is null until a carry's answer named it, and `raw` keeps the bits this build does not
+  know. A notice for an id the table does not hold is counted (`playerNoticesIgnored`) and
+  not delivered. **The session reads nothing again and makes no Application API call:** it
+  never has, and the game server decides. No de-duplication here either: the server sends
+  at most one a second for a player, and the same change can be two notices.
+- **Names.** New public names say "heartbeat" (`FleetSendRefused.heartbeat`); the older
+  ones (`keepalive`, `keepalivesRefused`, `KEEPALIVE_ANSWER_WAIT_MS`) stay, because callers
+  hold them.
+- **Tests:** `test/unit/fleet-wire-v052.test.mjs` (the fixture, both forms of a refusal,
+  61 in each envelope against 52 case for case, every wrong length) and
+  `test/unit/fleet-named-refusals-and-notices.test.mjs` (the bits and their switches, a
+  busy session, a refusal for a player not carried, an unverified one, id 0, an older
+  server, a notice for a player not carried, unknown `what` bits, order inside one bundle).
+  No live suite was run: v0.52.0 was on no tier. The fleet live suite's step 8 (a message
+  for a player the session does not carry) now asserts the name when the refusal is 11
+  bytes and notes which form it was; **that branch of the step has never run.** It has no
+  step for a notice yet: add one when a tier has v0.52.0 (change a carried player's
+  contacts through the Application API and wait for `playerChanged`).
+- **CrowdyCPP and CrowdyPy mirror:** the two bits and their defaults and switches; type 61;
+  the 3-or-11 rule and the 10-byte rule; the fixture file, byte for byte; `sendRefused` by
+  name (CrowdyCPP's already exists and gains the named path); the fourth piece of
+  `genericError`; the not-present report without the sequence rule for a named refusal;
+  `playerChanged`; the six counters.
+- **To finish 18.44.0:** the follow-up's schema additions on this branch (`schema.gql` was
+  not synced here), then the release pass above, and the security review in the pull
+  request's body (a wire format changed).
+
 **18.43.0: the player pass (2026-12-02, branch `feat/player-pass`; the Minecraft mod's
 MC-35).** An organization's game server makes hub calls for the players it names (call-as),
 and nothing checked the player. An app can now require the player's pass: the Application
@@ -1556,7 +1654,8 @@ not a running service and is not a schema source; gameplay data lives in
   `runOptimisticAction`. The model-backed kit went in 18.0.0.
 - `src/fleet-wire.ts` and `src/fleet/`: the fleet session, as its wire codecs (pure, in the root
   entry) and `FleetSession` over `node:dgram` (`@crowdedkingdoms/crowdyjs/fleet`, the only entry
-  that opens a UDP socket; the core client never imports it).
+  that opens a UDP socket; the core client never imports it). The golden bytes other SDKs
+  copy are `test/unit/fixtures/fleet-v0.52-frames.json`.
 - `schema.gql` + `src/generated/graphql.ts` + `src/generated/graphql-schema.ts` — committed artifacts. Refresh from
   the published SDL (`npm run schema:sync:prod` + `npm run codegen`); never
   depend on sibling repos at build time.

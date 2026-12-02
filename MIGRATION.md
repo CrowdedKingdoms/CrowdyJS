@@ -120,6 +120,71 @@ super-admin's session). There is no SDK replacement.
 `dev`'s SDL after #417 merged (`npm run schema:sync:paths -- --schema <that schema.gql>`, then
 `npm run codegen`).
 
+## 18.44.0 (draft)
+
+This section is a draft: 18.44.0 is not released, and more will join it. What follows is the
+part for an organization's game servers (`FleetSession`). It needs realtime servers v0.52.0
+for the two new forms. On a tier whose realtime servers are older, nothing changes. As of
+December 2, 2026, v0.52.0 is on no tier. Nothing was removed and no call changed its
+arguments.
+
+1. **A fleet session asks for two more things by default.** Its capabilities carry two new
+   bits: `ClientCapability.FLEET_NAMED_REFUSAL` (16) and
+   `ClientCapability.FLEET_PLAYER_NOTICES` (32). A realtime server before v0.52.0 ignores
+   both. To send what 18.43.0 sent, pass `namedRefusals: false` and `playerNotices: false`
+   to `FleetSession`, or call `fleet.setNamedRefusals(false)` and
+   `fleet.setPlayerNotices(false)`.
+2. **A refusal names its player.** A v0.52.0 server sends a session that asked each refusal
+   in 11 bytes, the last 8 the `gameTokenId` the refused message carried. The new
+   `sendRefused` handler receives each one that verified, as `FleetSendRefused`:
+   `{ playerGameTokenId, userId, sequence, code, carried, heartbeat }`. The name comes from
+   the refusal, so a session that sends more than about 85 messages a second now learns
+   which player a refusal is for.
+3. **`genericError` gets a fourth argument for a named refusal.** `player` is the id the
+   refusal names, or `null` when the refused message was the session's own. For a 3-byte
+   refusal the handler is called with three arguments, as in 18.43.0. A handler written
+   for 18.43.0 keeps working: it receives every refusal it received before, with the same
+   notification and the same `verified`. Its third argument, `keepalive`, is judged for a
+   named refusal from the named player's own messages under that sequence number, so it is
+   right for a busy session where the 3-byte rule could not tell.
+4. **A refused heartbeat is reported without the sequence-number rule.** With a named
+   refusal, `notPresent` fires for the player, the actor, and the place even when other
+   messages used the same sequence number in the last 3 seconds. It still fires once. A
+   heartbeat refused `UNAUTHORIZED` does not reach `sendRefused`.
+5. **A notice tells you when a carried player changed.** The new `playerChanged` handler
+   receives `FleetPlayerChanged`: `{ playerGameTokenId, userId, what: { groups, contacts,
+   comm, appState, raw } }`. The session reads nothing again by itself. A notice can be
+   lost, so keep your slow re-read of each player. Each notice is a datagram the session is
+   sent, and the platform meters it as data out.
+6. **What changes if you change nothing.** On realtime servers before v0.52.0: nothing
+   but the two bits in the capabilities, which those servers ignore. On v0.52.0: every
+   refusal the session receives is 11 bytes where it was 3; the session receives notices,
+   which no handler of yours hears; your `genericError` handler receives the same refusals;
+   and `notPresent` can fire, and `keepalivesRefused` can count, for a busy session where
+   they could not before. The 8 more bytes of each refusal and each notice are data out.
+   `fleet.stats()` gains six counters.
+7. **A refusal of another length is malformed.** The session reads a refusal of 3 or 11
+   bytes. Until 18.43.0 it read the first 3 bytes of a longer one. No realtime server sends
+   another length.
+8. **`FleetInbound` has a new kind.** `parseFleetDatagram` returns `{ kind: 'playerChanged',
+   playerGameTokenId, what }` for a notice, and a refusal in its named form carries `named:
+   true` and `playerGameTokenId` beside `notification` and `verified`. Code that switches on
+   `kind` and fails on an unknown one needs a case for it.
+
+The README's
+[A refusal names the player it is for](README.md#a-refusal-names-the-player-it-is-for) and
+[A notice tells you when a carried player changed](README.md#a-notice-tells-you-when-a-carried-player-changed)
+have the rules.
+
+New exports, from the root entry and from `@crowdedkingdoms/crowdyjs/fleet`:
+`parseFleetRefusal`, `parseFleetPlayerChanged`, `FleetPlayerChange`, `FLEET_REFUSAL_BYTES`,
+`FLEET_NAMED_REFUSAL_BYTES`, `FLEET_PLAYER_CHANGED_BYTES`, and the types `FleetRefusalFrame`
+and `FleetPlayerChangedFrame`. From `@crowdedkingdoms/crowdyjs/fleet` alone: the types
+`FleetSendRefused` and `FleetPlayerChanged`. `WireMessageType` gains `FLEET_PLAYER_CHANGED`
+(61), and `FleetSessionStats` gains `namedRefusalsReceived`, `sendRefusalsNamed`,
+`sendRefusalsNotCarried`, `ownSendsRefused`, `playerNoticesReceived`, and
+`playerNoticesIgnored`.
+
 ## 18.43.0: the player pass
 
 This release needs Application API v2.96.0 or later, because every call that answers an app

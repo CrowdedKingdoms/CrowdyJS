@@ -1645,7 +1645,9 @@ about 6 seconds after the carry ended, so `released` may fire late or never. Aft
 crossing, `UNAUTHORIZED` on the previous server's next send for the player is the sign that
 the other session carries them. For a few milliseconds after a crossing, and rarely for up
 to about 5 seconds, the previous session's sends for the player are still accepted, which
-is why your server stops sending before it hands the player off.
+is why your server stops sending before it hands the player off. From 18.44.0, on realtime
+servers v0.52.0, that refusal names the player: see
+[A refusal names the player it is for](#a-refusal-names-the-player-it-is-for).
 
 ### A refreshed token replaces the old one with no gap
 
@@ -1744,7 +1746,9 @@ From 18.41.0 the session makes one report for the player, the actor, and the pla
 - **A report needs a verified refusal** whose sequence number only that keepalive used in
   the last 3 seconds. The sequence number is one byte shared by everything the session
   sends, so a session that sends more than about 85 messages a second makes no report, and
-  `keepalivesRefused` still counts.
+  `keepalivesRefused` still counts. From 18.44.0, on realtime servers v0.52.0, the refusal
+  names its player and the session's send rate no longer matters: see
+  [A refusal names the player it is for](#a-refusal-names-the-player-it-is-for).
 - **Access that is removed** takes effect at the player's next token refresh, at most 30
   minutes later, as it does for updates.
 - **Unchanged:** apps where every region is open, paused apps, an idle player's first
@@ -1791,7 +1795,9 @@ The `genericError` handler receives a refused send and two more arguments: `veri
 `keepalive` (true when the refusal answers a keepalive; see
 [A refused keepalive is reported once](#a-refused-keepalive-is-reported-once)). A refusal is
 3 bytes: the message type, the sequence number of the send, and a code. It names no player,
-so match its sequence number against the numbers your sends resolved with.
+so match its sequence number against the numbers your sends resolved with. From 18.44.0, a
+realtime server on v0.52.0 sends the session a refusal that names its player:
+[A refusal names the player it is for](#a-refusal-names-the-player-it-is-for) covers it.
 
 - **`verified` is true for a refusal that arrived inside a bundle the session verified with
   the fleet token.** Realtime servers from v0.50.3 send a fleet session every refusal that
@@ -1826,6 +1832,127 @@ Three other outcomes of a send are not `UNAUTHORIZED`:
 - **A player over their message budget** gets no answer. The message is dropped.
 - **A player whose token expired** gets `TOKEN_EXPIRED`, then `released` with reason 2.
 - **A paused app** gets `APP_PAUSED`.
+
+### A refusal names the player it is for
+
+From 18.44.0 a session asks the realtime servers to name the player in every refusal. A
+realtime server on v0.52.0 or later then sends each refusal in 11 bytes: the 3 bytes above,
+followed by the `gameTokenId` that the refused message carried. Realtime servers v0.52.0 is
+coming: as of December 2, 2026, it is on no tier. A server before v0.52.0 ignores the
+request and sends 3 bytes, and the session handles those exactly as 18.43.0 does.
+
+The `sendRefused` handler receives each named refusal that the session verified:
+
+```ts
+const fleet = new FleetSession({
+  session,
+  handlers: {
+    sendRefused: ({ playerGameTokenId, userId, sequence, code, carried, heartbeat }) => {
+      if (code === 'UNAUTHORIZED' && carried) roster.checkCarry(playerGameTokenId);
+      if (code === 'TOKEN_EXPIRED') roster.refreshToken(playerGameTokenId);
+    },
+  },
+});
+```
+
+| Field | Meaning |
+| --- | --- |
+| `playerGameTokenId` | The id the refused message named: the player's |
+| `userId` | The player's user id when the session holds the player and knows it, otherwise `null` |
+| `sequence` | The sequence number the refused send resolved with |
+| `code` | The error code, as `genericError` names it: `'UNAUTHORIZED'`, `'TOKEN_EXPIRED'`, `'APP_PAUSED'`, and the others |
+| `carried` | `true` when the session counted the player as carried at the moment the refusal arrived |
+| `heartbeat` | `true` when the refused message was a heartbeat |
+
+- **The name comes from the refusal.** The session reads the player from the refusal's last
+  8 bytes and no longer infers it from the sequence number, so a session that sends hundreds
+  of messages a second still learns which player each refusal is for.
+- **`UNAUTHORIZED` for a player the session counts as carried** is how a busy server learns
+  that the realtime server no longer carries the player here when `FLEET_RELEASED` was
+  lost. The table in the section above lists the other causes of `UNAUTHORIZED`. A carry's
+  answer is always verified, so carry the player again if your server should still serve
+  them. A carry takes the player from any other session that carries them.
+- **A heartbeat refused `UNAUTHORIZED` makes the not-present report** for the player, the
+  actor, and the place, once, as in
+  [A refused keepalive is reported once](#a-refused-keepalive-is-reported-once). It does not
+  reach `sendRefused`, with one exception: when the player's heartbeats under that sequence
+  number were for more than one actor or place, the session cannot tell which was refused,
+  and `sendRefused` receives it with `heartbeat` true. The report means one of two things,
+  and the refusal does not say which: the player has no access at that place, or the
+  realtime server no longer carries the player in this session.
+- **A refusal of the session's own message** carries id 0: a carry, a release, its
+  capabilities, or its own heartbeat. It reaches `genericError` and makes no report.
+- **`genericError` still receives every refusal.** For a named refusal it gets a fourth
+  argument, `player`: the id the refusal names, or `null` for the session's own message.
+  For a 3-byte refusal the session calls it with three arguments, as before.
+- **Only a verified refusal reaches `sendRefused`.** A named refusal that arrives alone has
+  no signature, so anyone who can reach the session's socket could have sent it with any
+  id. It reaches `genericError` with `verified` false. Treat it as a hint.
+- **The session changes nothing on a refusal.** It carries nobody again and releases
+  nobody. Your code decides.
+- **A 3-byte refusal can still arrive from a v0.52.0 server.** The server holds a session's
+  capabilities from the moment they arrive. After a connect, a move, or a refresh, a
+  refusal that is sent before they arrive is 3 bytes. The session reads both forms at any
+  time, and a refusal of any other length is dropped and counted (`malformed`).
+- **To keep 3-byte refusals**, pass `namedRefusals: false` to `FleetSession`, or call
+  `fleet.setNamedRefusals(false)`.
+
+`fleet.stats()` counts named refusals in `namedRefusalsReceived`, the reports in
+`sendRefusalsNamed`, the reports for a player the session no longer held in
+`sendRefusalsNotCarried`, and refusals of the session's own messages in `ownSendsRefused`.
+
+### A notice tells you when a carried player changed
+
+From 18.44.0 a session also asks to be told when something about a player it carries
+changes. A realtime server on v0.52.0 or later sends the session a notice when the
+Application API reports a change to a carried player, and the `playerChanged` handler
+receives it. A server before v0.52.0 sends no notice.
+
+```ts
+const fleet = new FleetSession({
+  session,
+  handlers: {
+    playerChanged: ({ playerGameTokenId, userId, what }) => {
+      if (what.groups) roster.rereadTeamsAndChannels(playerGameTokenId);
+      if (what.contacts) roster.rereadContactsAndBlocks(playerGameTokenId);
+      if (what.comm) roster.rereadCommunicationSettings(playerGameTokenId);
+      if (what.appState) roster.rereadAppState(playerGameTokenId);
+    },
+  },
+});
+```
+
+| Field | What changed for the player |
+| --- | --- |
+| `what.groups` | Teams and channels: memberships and roles |
+| `what.contacts` | Contacts and blocks |
+| `what.comm` | Communication settings |
+| `what.appState` | App state |
+| `what.raw` | The byte as the server sent it. Its four high bits are reserved, and the session passes on any that a later server sets |
+
+`playerGameTokenId` is the id the session holds the player under, and `userId` is the
+player's user id once a carry's answer has named it.
+
+- **A notice says what kind of thing changed.** It does not say who changed it or what the
+  new value is. Read what the flags name again from the Application API, with the player's
+  token. The session reads nothing again by itself.
+- **A notice is a hint, and it can be lost.** It is one datagram with no acknowledgement.
+  The server also sends none for a change that lands during a crossing or before the
+  session's capabilities arrive. Keep a slow re-read of each player as a backstop.
+- **A player gets at most one notice a second.** Changes that follow within the second
+  arrive merged in one notice. A change to contacts, blocks, or communication settings is
+  told twice, 2 seconds apart, with both `contacts` and `comm` set, because the realtime
+  servers are told only that one of the two changed.
+- **Which changes are told.** Contacts, blocks, and communication settings are told by
+  every realtime server on v0.52.0. Teams, channels, and app state are told once the tier's
+  Application API reports those changes to the realtime servers. That part is coming.
+- **A notice does not end a carry.** A player who is disabled, deleted, or signed out still
+  reaches the `released` handler.
+- **A notice for a player the session does not hold** is counted and not delivered
+  (`playerNoticesIgnored` in `fleet.stats()`; `playerNoticesReceived` counts every notice).
+- **A notice is data out.** The platform meters each one as it meters every datagram the
+  session is sent. To receive none, pass `playerNotices: false` to `FleetSession`, or call
+  `fleet.setPlayerNotices(false)`.
 
 ### The session refreshes before it expires, and follows a move
 
