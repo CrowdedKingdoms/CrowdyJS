@@ -42,6 +42,16 @@ test('the golden frames hold call-as (0x05), with a player id past 2^53 and play
   );
 });
 
+test('the golden frames hold vouch (0x06) and its three replies (ck-exec 0.27.0)', () => {
+  const vouch = fixture.client.filter((e) => e.frame.kind === 'vouch');
+  assert.equal(vouch.length, 2, 'the copy carries ck-exec 0.27.0\u2019s vouch cases');
+  for (const e of vouch) assert.ok(e.hex.startsWith('06'), e.name);
+  const text = (e) => Buffer.from(e.frame.payloadHex, 'hex').toString('utf8');
+  const denied = fixture.server.filter((e) => e.frame.kind === 'reply' && e.frame.status === 6);
+  assert.ok(denied.some((e) => text(e).startsWith('PASS_REQUIRED: ')));
+  assert.ok(denied.some((e) => text(e).startsWith('PASS_INVALID: ')));
+});
+
 test('gateway frames decode from the golden bytes', () => {
   assert.ok(fixture.server.length > 0);
   for (const e of fixture.server) {
