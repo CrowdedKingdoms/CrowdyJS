@@ -34,7 +34,7 @@ directly. So, before adding a wrapper:
 MC-35).** An organization's game server makes hub calls for the players it names (call-as),
 and nothing checked the player. An app can now require the player's pass: the Application
 API's signed statement that the player is signed in to the app. The contract between the
-repositories is `cks-project-root/project-root-docs/SPEC-2026-12-02-player-pass.md` (its section 8 is the
+repositories is `SPEC-2026-12-02-player-pass.md` in the workspace's project records (its section 8 is the
 wire and schema as built); cks-game-api's `docs/PLAYER-PASS.md` is the API's record. It
 needs Application API v2.96.0 for the fields it selects, and hub servers on ck-exec 0.27.0
 for `vouch`. `schema.gql` is cks-game-api's `dev/v2.96.0` (79cb03a7), synced from
