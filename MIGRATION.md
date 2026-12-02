@@ -239,8 +239,10 @@ and 11.
    - An address the client could not reach in the last five minutes is not followed, and
      neither is one that fails the rule of point 11.
    - The rule is made for Application API v2.95.1 and later. An earlier API answers a
-     refresh with another instance in service most of the time, and following it is
-     harmless: each such address serves the app.
+     refresh with the instance that has the fewest realtime connections, another one most
+     of the time. Each such address serves the app, but clients that only make requests are
+     not counted, so they can all be sent to one instance: set `followRefreshAddress: false`
+     on such clients against an older API.
    - Code that moved a client itself after a refresh
      (`client.graphql.setEndpoint(refreshed.applicationApiUrl)`) can stop.
 10. **Every send of one refresh goes to one address.** `portal.refresh()` reads the

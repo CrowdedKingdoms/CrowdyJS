@@ -398,8 +398,10 @@ before the instance is gone.
   [One rule for an address a server names](#one-rule-for-an-address-a-server-names).
 - **`followRefreshAddress: false`** in the client's configuration keeps the client on the
   endpoint you gave it. Use it in a page whose content policy names only the shared origin.
-- **Against an Application API before v2.95.1** a refresh answer names another instance in
-  service most of the time. Following it is harmless: each such address serves the app.
+- **Against an Application API before v2.95.1** a refresh answer names the instance with the
+  fewest realtime connections, another one most of the time. Each such address serves the
+  app, but clients that only make requests are not counted, so they can all be sent to one
+  instance. Set `followRefreshAddress: false` on such clients against an older API.
 
 `game.portal.refresh()` remains available for clients with no active UDP
 lifecycle to preserve. A **native (direct-UDP) client** should pass the server it
