@@ -29,6 +29,26 @@ export function isDroppedRead(error: unknown): boolean {
   return isBusy(error);
 }
 
+/**
+ * Whether a failed request got no answer from the Application API at all: the request failed
+ * on the network (a connection refused or dropped, or a body that does not parse), it timed
+ * out, or a gateway in front of the API answered 502, 503 or 504 with no GraphQL errors in
+ * the body. Narrower than {@link isDroppedRead}: a refusal is an answer, `PLATFORM_BUSY`
+ * included, and so is any other HTTP status.
+ *
+ * It is the rule for the one mutation the SDK sends again, `refreshAppToken`
+ * (`PortalAPI.refresh`): from Application API v2.95.0 a refresh sent again with the token
+ * still held answers the same new token for a minute, so sending it again is safe. Every
+ * other mutation is still sent once.
+ */
+export function gotNoAnswer(error: unknown): boolean {
+  if (error instanceof CrowdyNetworkError || error instanceof CrowdyTimeoutError) return true;
+  if (error instanceof CrowdyHttpError) {
+    return (error.status === 502 || error.status === 503 || error.status === 504) && graphqlErrorsIn(error.body) === null;
+  }
+  return false;
+}
+
 /** The wait the API asked for before the next read (`extensions.retryAfterMs`), or 0. */
 export { retryAfterMsOf };
 

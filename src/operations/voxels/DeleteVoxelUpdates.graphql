@@ -1,0 +1,8 @@
+mutation DeleteVoxelUpdates($input: DeleteVoxelUpdatesInput!) {
+  deleteVoxelUpdates(input: $input) {
+    dryRun
+    edits
+    chunks
+    complete
+  }
+}

@@ -19,12 +19,47 @@ import {
   RollbackVoxelUpdatesDocument,
   type RollbackVoxelUpdatesMutation,
   type RollbackVoxelUpdatesMutationVariables,
+  VoxelUpdateCountDocument,
+  type VoxelUpdateCountQuery,
+  type VoxelUpdateCountQueryVariables,
+  DeleteVoxelUpdatesDocument,
+  type DeleteVoxelUpdatesMutation,
+  type DeleteVoxelUpdatesMutationVariables,
 } from '../generated/graphql.js';
 
 /**
+ * The most `deleteVoxelUpdates` calls {@link VoxelsAPI.deleteUntilComplete} makes unless it
+ * is given its own `maxCalls`.
+ */
+export const VOXEL_UPDATES_DELETE_MAX_CALLS = 40;
+
+/**
+ * What {@link VoxelsAPI.deleteUntilComplete} did, over all the calls it made.
+ */
+export interface VoxelUpdatesDeletion {
+  /** As the calls answered it: true when nothing was removed and the numbers are what a removal would remove. */
+  dryRun: boolean;
+  /** Edits removed over all the calls (BigInt as a decimal string). In a dry run, the edits that match. */
+  edits: string;
+  /**
+   * The sum of each call's `chunks`. A chunk that two calls removed edits from is counted in
+   * both, so this can be more than the chunks that held a matching edit. A dry run makes one
+   * call and its number is exact.
+   */
+  chunks: number;
+  /** How many `deleteVoxelUpdates` calls were made. */
+  calls: number;
+  /**
+   * True when the last call answered `complete`: no matching edit is left. False when
+   * `maxCalls` was reached first: call again with the same input.
+   */
+  complete: boolean;
+}
+
+/**
  * Voxel-edit queries and mutations for an app's world on the **game-api**: list,
- * distance scans, history, rollback, and single-voxel writes. Exposed as
- * `client.voxels`.
+ * distance scans, history, rollback, single-voxel writes, and counting and
+ * removing recorded edits. Exposed as `client.voxels`.
  *
  * A "voxel edit" is one row of the `voxel_updates` log (a {@link Voxel}): the
  * app / chunk / local position that changed, the new voxel type, an optional
@@ -45,8 +80,9 @@ import {
  * `client.auth.login()` or `client.setToken()`); an app-scoped token may only
  * touch its own app, otherwise {@link CrowdyGraphQLError} is thrown
  * (`UNAUTHENTICATED` / `FORBIDDEN`). {@link VoxelsAPI.update} additionally
- * requires the `update_voxel_data` runtime permission and
- * {@link VoxelsAPI.rollback} the `manage_apps` permission
+ * requires the `update_voxel_data` runtime permission, and
+ * {@link VoxelsAPI.rollback}, {@link VoxelsAPI.count}, {@link VoxelsAPI.delete}
+ * and {@link VoxelsAPI.deleteUntilComplete} the `manage_apps` permission
  * (`SCOPE_MISSING` / `FORBIDDEN`).
  */
 export class VoxelsAPI {
@@ -81,6 +117,17 @@ export class VoxelsAPI {
    * `highChunk`, at most 4,913 chunks, by x, y, z; ck-api v2.67.0). It reads
    * the edit log alone, so it returns edits in chunks whose grid was never
    * stored. Read-only.
+   *
+   * **Keeping a region current with `since`.** Pass the newest `createdAt` you
+   * have read, less a few seconds. An edit's `createdAt` is the time it was
+   * taken, and it becomes readable a moment later, so a read from exactly the
+   * newest time can miss an edit taken just before it and stored just after.
+   * Reading the overlap again returns edits you already hold. A read with
+   * `since` reports a new edit, an edit written again and a reverted edit
+   * ({@link rollback} stamps the revert with its own time). It cannot report an
+   * edit that is no longer there: edits a whole-chunk write replaced (the
+   * chunk's own time moves, so read `chunks.byDistance` with its `since`) and
+   * edits {@link delete} removed (read the region again after a delete).
    *
    * @param input - {@link ListVoxelUpdatesByDistanceInput}: `appId`, the
    *   region, optional `limit` (max **chunks**, not voxels — default 1000) /
@@ -200,5 +247,131 @@ export class VoxelsAPI {
   ): Promise<RollbackVoxelUpdatesMutation['rollbackVoxelUpdates']> {
     const data = await this.gql.request(RollbackVoxelUpdatesDocument, { input });
     return data.rollbackVoxelUpdates;
+  }
+
+  /**
+   * Count an app's recorded voxel edits and the chunks that hold them
+   * (`voxelUpdateCount`; 18.42.0, Application API v2.95.0): every edit of the
+   * app, or those in a box of chunks, those made in a time window, or both. One
+   * edit is counted for each voxel position that holds one. Use it to see how
+   * much a world's edit log holds before you read it or remove from it.
+   * Read-only. Requires `manage_apps` on the app: call it with an app token of
+   * an account that holds it, as {@link rollback}.
+   *
+   * @param selection - {@link VoxelUpdateSelectionInput}: `appId`, an optional
+   *   box (`lowChunk` and `highChunk`, both inclusive, of any size) and an
+   *   optional time window (`from`, `to`, both inclusive, on each edit's
+   *   `createdAt`). An edit carries the time of its last write: a position
+   *   edited twice has the later time, and a reverted edit the time of the
+   *   rollback.
+   * @returns `edits` (BigInt as a decimal string) and `chunks`.
+   * @throws {CrowdyGraphQLError} `SCOPE_MISSING` / `FORBIDDEN` (missing
+   *   `manage_apps`), `BAD_USER_INPUT`, or `UNAUTHENTICATED`.
+   */
+  async count(
+    selection: VoxelUpdateCountQueryVariables['input']
+  ): Promise<VoxelUpdateCountQuery['voxelUpdateCount']> {
+    const data = await this.gql.request(VoxelUpdateCountDocument, { input: selection });
+    return data.voxelUpdateCount;
+  }
+
+  /**
+   * Remove an app's recorded voxel edits, whoever made them
+   * (`deleteVoxelUpdates`; 18.42.0, Application API v2.95.0): those in a box of
+   * chunks, those made in a time window, a box and a window together, or every
+   * edit of the app (`everything: true`). Requires `manage_apps` on the app:
+   * call it with an app token of an account that holds it, as {@link rollback}.
+   *
+   * - **A dry run unless you pass `dryRun: false`.** The Application API's
+   *   default is a dry run, and this method sends `dryRun` only when you give
+   *   it. A dry run removes nothing and answers what the same call with
+   *   `dryRun: false` would remove.
+   * - **`dryRun: false` is destructive.** Removed edits cannot be brought back,
+   *   and a later {@link rollback} does not restore them.
+   * - **No selection removes nothing.** With neither a box nor a time window
+   *   the call is refused unless it says `everything: true`. `everything: true`
+   *   together with a box or a window is refused too.
+   * - **One call removes for a bounded time,** about 15 seconds at the longest.
+   *   When `complete` is false, matching edits are left: call again with the
+   *   same input until it is true ({@link deleteUntilComplete} does that). Keep
+   *   the client's `timeout` above that time.
+   *
+   * Where an edit is removed, the chunk reads as it did before the edit: its
+   * stored grid if it has one, otherwise whatever the game generates there.
+   * Stored chunk grids are not touched. The edit history ({@link history})
+   * keeps every edit and records each removal. A {@link listByDistance} read
+   * with `since` does not report a removal, so a reader that keeps a region
+   * current reads the region again afterwards. The chunks are announced to the
+   * app's hubs as any voxel change is, unless one call removed edits from more
+   * than 2,048 chunks.
+   *
+   * @param input - {@link DeleteVoxelUpdatesInput}: `appId`, the selection
+   *   (`lowChunk` and `highChunk`, `from`, `to`, or `everything`) and `dryRun`.
+   * @returns `dryRun`, `edits` (BigInt as a decimal string: removed by this
+   *   call, or in a dry run the edits that match), `chunks` (removed from by
+   *   this call, or in a dry run holding a matching edit) and `complete`
+   *   (always true in a dry run).
+   * @throws {CrowdyGraphQLError} `BAD_USER_INPUT` (no selection, or
+   *   `everything` with one), `SCOPE_MISSING` / `FORBIDDEN` (missing
+   *   `manage_apps`), or `UNAUTHENTICATED`.
+   */
+  async delete(
+    input: DeleteVoxelUpdatesMutationVariables['input']
+  ): Promise<DeleteVoxelUpdatesMutation['deleteVoxelUpdates']> {
+    const data = await this.gql.request(DeleteVoxelUpdatesDocument, { input });
+    return data.deleteVoxelUpdates;
+  }
+
+  /**
+   * {@link delete}, called again with the same input until the answer is
+   * `complete` or `maxCalls` calls were made, with the totals. For a removal
+   * too large for one call. `dryRun` is passed as you give it, so this is a dry
+   * run too unless the input says `dryRun: false`; a dry run completes in one
+   * call. The input is copied once, before the first call: changing your object
+   * while the calls run changes none of them.
+   *
+   * A call that fails stops the loop and its error is thrown. What the earlier
+   * calls removed stays removed, and calling again with the same input removes
+   * the rest. A selection that other clients keep adding edits to may never
+   * complete: `maxCalls` bounds it.
+   *
+   * @param input - As {@link delete} takes it.
+   * @param options - `maxCalls`: the most calls to make, 1 or more (default
+   *   {@link VOXEL_UPDATES_DELETE_MAX_CALLS}).
+   * @returns A {@link VoxelUpdatesDeletion}: the summed `edits` and `chunks`,
+   *   how many `calls` were made, and whether the removal is `complete`.
+   * @throws {RangeError} before any request for a `maxCalls` that is not a
+   *   whole number of 1 or more.
+   */
+  async deleteUntilComplete(
+    input: DeleteVoxelUpdatesMutationVariables['input'],
+    options: { maxCalls?: number } = {},
+  ): Promise<VoxelUpdatesDeletion> {
+    const maxCalls = options.maxCalls ?? VOXEL_UPDATES_DELETE_MAX_CALLS;
+    if (!Number.isInteger(maxCalls) || maxCalls < 1) {
+      throw new RangeError('voxels.deleteUntilComplete takes a maxCalls that is a whole number of 1 or more');
+    }
+    // One copy, taken before the first call: every call sends what the caller gave then.
+    // A caller that changes its object while the loop runs (its `dryRun` above all) changes
+    // no call that is still to be made.
+    const sent = Object.freeze({
+      ...input,
+      ...(input.lowChunk ? { lowChunk: Object.freeze({ ...input.lowChunk }) } : {}),
+      ...(input.highChunk ? { highChunk: Object.freeze({ ...input.highChunk }) } : {}),
+    });
+    let edits = BigInt(0);
+    let chunks = 0;
+    let calls = 0;
+    let dryRun = true;
+    let complete = false;
+    while (!complete && calls < maxCalls) {
+      const answer = await this.delete(sent);
+      calls += 1;
+      edits += BigInt(answer.edits);
+      chunks += answer.chunks;
+      dryRun = answer.dryRun;
+      complete = answer.complete;
+    }
+    return { dryRun, edits: edits.toString(), chunks, calls, complete };
   }
 }

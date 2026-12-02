@@ -29,3 +29,15 @@ mutation RefreshFleetSession($input: RefreshFleetSessionInput!) {
 mutation CloseFleetSession($input: CloseFleetSessionInput!) {
   closeFleetSession(input: $input)
 }
+
+query FleetSessions($orgId: BigInt!, $appId: BigInt) {
+  fleetSessions(orgId: $orgId, appId: $appId) {
+    gameTokenId
+    appId
+    orgTokenId
+    maxPlayers
+    openedAt
+    refreshedAt
+    expiresAt
+  }
+}

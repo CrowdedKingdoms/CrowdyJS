@@ -28,8 +28,18 @@ export interface BootstrapRediscoverOptions {
   getToken: () => string | null | undefined;
   appId?: string;
   fetchImpl?: typeof fetch;
+  /**
+   * How long the question may take, in milliseconds. Defaults to
+   * {@link REDISCOVER_PROBE_TIMEOUT_MS}. The question is asked while something is already
+   * failing (a reconnect, or a request that got no answer and waits for this), so it must
+   * end.
+   */
+  timeoutMs?: number;
   logger?: { warn?: (msg: string) => void };
 }
+
+/** The longest the default re-discovery question waits for the shared origin, in milliseconds. */
+export const REDISCOVER_PROBE_TIMEOUT_MS = 10_000;
 
 function graphqlEndpoint(origin: string): string {
   const trimmed = stripTrailingSlashes(origin);
@@ -63,6 +73,12 @@ export function createBootstrapRediscover(
       options.logger?.warn?.('Cannot re-discover: no fetch implementation.');
       return null;
     }
+    const timeoutMs =
+      typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+        ? options.timeoutMs
+        : REDISCOVER_PROBE_TIMEOUT_MS;
+    const controller = typeof AbortController === 'undefined' ? null : new AbortController();
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
       const token = options.getToken();
       const res = await doFetch(graphqlEndpoint(options.discoveryUrl), {
@@ -75,6 +91,7 @@ export function createBootstrapRediscover(
           query: BOOTSTRAP_QUERY,
           variables: { appId },
         }),
+        ...(controller ? { signal: controller.signal } : {}),
       });
       if (!res.ok) {
         options.logger?.warn?.(
@@ -105,11 +122,15 @@ export function createBootstrapRediscover(
       // Never fatal: returning null leaves the client on its current endpoint
       // and its normal retry, which beats throwing out of a reconnect path.
       options.logger?.warn?.(
-        `Re-discovery via discoveryUrl failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        controller?.signal.aborted
+          ? `Re-discovery via discoveryUrl got no answer in ${timeoutMs} ms`
+          : `Re-discovery via discoveryUrl failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
       );
       return null;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
   };
 }

@@ -30,6 +30,7 @@ so it needs that Application API or newer; promote the Application API before th
 
 | CrowdyJS | Needs the Application API (ck-api) |
 | --- | --- |
+| 18.42.0 | v2.95.0 or later: `managedPlayers.settings` selects `fleetSessionsOpen`, and `fleetSessions.list`, `voxels.count`, `voxels.delete`, and `voxels.deleteUntilComplete` are new. An organization admin's `fleetSessions.close` and a refresh sent again after a lost answer rely on v2.95.0 too. Every other call needs what 18.41.0 needs. The client uses the address a refresh answers, a rule made for v2.95.1 and later (see [Token refresh during gameplay](#token-refresh-during-gameplay)) |
 | 18.41.0 | v2.90.0 or later: every call that answers an app token selects `userId` (`portal.mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, `signInWithMinecraft`), and `managedPlayers.deleteMany` is new. Through 18.40.1 those token calls needed v2.85.0. `managedPlayers.settings` selects the fleet limits of v2.89.0, and `exec.orgComputeCeiling` reads v2.88.0's. A fleet session's not-present reports need realtime servers v0.51.0 |
 | 18.40.1 | as 18.40.0 |
 | 18.40.0 | as 18.39.0; `client.fleetSessions` and `exec.connectAsServer` need v2.89.0 or later (see [Game servers: fleet sessions](#game-servers-fleet-sessions)) |
@@ -352,6 +353,48 @@ confirm disconnect, no refresh is attempted; if refresh fails, the old token is
 retained; if the new proxy connect fails, the fresh token remains stored —
 surface the error and retry `game.udp.connect()` instead of rotating again.
 
+**A refresh whose answer is lost is sent again (18.42.0, Application API v2.95.0).**
+After a refresh the old token stays valid for one minute, or until its own expiry if
+that is sooner. A refresh sent again with the old token in that minute answers the same
+new token. `portal.refresh()` uses this: when a refresh gets no answer (a network
+failure, a timeout, or a gateway's 502, 503, or 504), it sends the refresh again with
+the token it still holds, up to twice, 0.5 and 2 seconds apart.
+
+- **A refusal is an answer.** The SDK sends a refused refresh once and throws the refusal.
+- **If every send fails, the client still holds the old token.** Call
+  `refreshGameplayToken()` or `portal.refresh()` again within the minute and the answer
+  is the same new token.
+- **After the minute the old token is refused,** and the player signs in again.
+- **Signing out with either token ends both.**
+- **An Application API before v2.95.0 ends the old token at once.** There a refresh sent
+  again after a lost answer is refused.
+- **Every send of one refresh goes to one address:** the endpoint the first send went to,
+  whatever moved the client meanwhile.
+
+**The client uses the address a refresh answers (18.42.0, Application API v2.95.1).** A
+refresh is answered with the address of the API instance that answered it, for as long as
+that instance stays in service. So `applicationApiUrl` in a refresh answer differs from the
+endpoint in use in two cases only: the instance is about to be removed, or the client
+called through the shared origin. An instance that is about to be removed keeps answering
+for longer than a token's lifetime, so a client that refreshes on time is told where to go
+before the instance is gone.
+
+- **Requests move first.** When the answer names another address, the client's next
+  request goes there, and the realtime connection opens there the next time it opens
+  (`applicationApiWsUrl`).
+- **A refresh closes nothing.** While a realtime connection is open or opening, requests
+  and the connection both stay where they are. An instance that is leaving tells that
+  connection, and the client then moves both together, as before.
+- **`refreshGameplayToken()` on the binary relay follows the answer.** It closes the relay
+  before the refresh and opens it after, so the relay opens at the answered address.
+- **An address the client could not reach in the last five minutes is not followed,** and
+  neither is one that fails the rule for every address a server names: see
+  [One rule for an address a server names](#one-rule-for-an-address-a-server-names).
+- **`followRefreshAddress: false`** in the client's configuration keeps the client on the
+  endpoint you gave it. Use it in a page whose content policy names only the shared origin.
+- **Against an Application API before v2.95.1** a refresh answer names another instance in
+  service most of the time. Following it is harmless: each such address serves the app.
+
 `game.portal.refresh()` remains available for clients with no active UDP
 lifecycle to preserve. A **native (direct-UDP) client** should pass the server it
 is connected to — `game.portal.refresh({ ip4, clientPort })`, the pair
@@ -462,7 +505,7 @@ is refused `FORBIDDEN`.
 | `client.hosting` | **Deprecated.** Crowded Kingdoms no longer hosts games (retired 2026-10-29): the hosting API answers `CONTENT_HOSTING_DISABLED` on every tier, and its reads return null or an empty list. The methods (`claim`, `beginPublish` / `completePublish` / `abandonPublish`, `setEnabled`, `game(slug)`, `listed()`) and the Node helper `publishDirectory` (`@crowdedkingdoms/crowdyjs/hosting`) remain in the package. See [Hosting your game](#hosting-your-game). |
 | `client.platform` | Public platform configuration (`config()`) and the territory list (`territoryPolicies()`). |
 | `client.serverStatus` | `gameClientBootstrap(appId)` — per-app version info, UDP status, spatial limits. |
-| `client.chunks`, `client.voxels`, `client.actors`, `client.avatars`, `client.state` | World data reads + writes: terrain/LODs, voxel edit + history/rollback, durable actors, avatars, per-user app state blobs. |
+| `client.chunks`, `client.voxels`, `client.actors`, `client.avatars`, `client.state` | World data reads + writes: terrain/LODs, voxel edit + history/rollback, durable actors, avatars, per-user app state blobs. `client.voxels` also counts and removes an app's recorded edits (18.42.0): see [Recorded voxel edits](#recorded-voxel-edits-count-them-and-remove-them). |
 | `client.host` | Game-host election (`get`, `amIHost`) + actor liveness `heartbeat`. `amIHost` is UI convenience only — a hub decides host-only actions from its caller. |
 | `client.teleport` | Teleport requests. |
 | `client.inputLog` | The input log (18.6.0): `sessions(appId)` and `messages(appId, gameTokenId)` read the client inputs recorded for an app with replay logging on (`apps.update(appId, { replayLoggingEnabled: true })`). A player reads their own; `manage_apps` reads every session. Keep paging while `hasNextPage` is true. |
@@ -475,6 +518,7 @@ is refused `FORBIDDEN`.
 | `client.udp` | UDP proxy subscriptions + spatial mutations (`sendActorUpdate`, `sendVoxelUpdate`, `sendAudioPacket`, `sendVideoPacket` / `sendVideoFrame`, `sendTextPacket`, `sendClientEvent`, `sendSingleActorMessage`, `sendChannelMessage`, `sendRangedChannelMessage`). |
 | `client.realtime` | Connection status, manual `connect()` / `disconnect()`, `onStatus()` listener, and `receiveStats()`: what the client received and dropped. |
 | `client.refreshGameplayToken()` | Safely rotates an active game client's app token (see [Token refresh](#token-refresh-during-gameplay)). |
+| `client.rediscoverEndpoint()` | Asks the shared origin where the client's app is served and moves there, with what you could not reach (18.42.0). The client does this by itself when its requests or its realtime connection get no answer. `client.activeAppId()` is the app it asks about. See [Surviving the loss of an instance](#surviving-the-loss-of-an-instance-direct-connect). |
 | `client.world(appId)` | Higher-level helpers for browser games (`actor.join`, `actor.sendState`, `actor.sendText`, `actor.sendToActor`). |
 | `client.kit(appId)` | Game Kit: typed clients for the ck-exec starter hubs (world, matchmaking, sessions, NPCs and pets) on one shared connection, their topology, realtime conventions, and parties, guilds and chat (`kit.social`) — see [Game Kit](#game-kit). |
 | `createWorldSession(client, appId, config)` | World Stores: opt-in, SDK-managed game state from the `@crowdedkingdoms/crowdyjs/stores` subpath — see [World Stores](#world-stores). |
@@ -486,7 +530,7 @@ and the fleet session calls, grouped under `client.admin` and mirrored at the to
 |---|---|
 | `client.organizations` | Orgs, members, RBAC roles, org API tokens (with `scopes` and `appIds` for org-managed players). |
 | `client.managedPlayers` | Org-managed players: list, provision, rename, disable, end sessions, delete; assertion signing keys; whether the org pays for their mods in an app; where the org stands on the addendum. See [Org-managed players](#org-managed-players). |
-| `client.fleetSessions` | For an organization's own game servers (18.40.0): `open`, `refresh`, and `close` a fleet session with the organization's org token. The session itself is `FleetSession` from `@crowdedkingdoms/crowdyjs/fleet` (Node), and `client.exec.connectAsServer` opens the server's hub connection. An org token and a fleet token stay on a server your organization runs. See [Game servers: fleet sessions](#game-servers-fleet-sessions). |
+| `client.fleetSessions` | For an organization's own game servers (18.40.0): `open`, `refresh`, and `close` a fleet session with the organization's org token, and `list` the open ones (18.42.0). An admin of the organization lists them and closes any of them with a session. The session itself is `FleetSession` from `@crowdedkingdoms/crowdyjs/fleet` (Node), and `client.exec.connectAsServer` opens the server's hub connection. An org token and a fleet token stay on a server your organization runs. See [Game servers: fleet sessions](#game-servers-fleet-sessions). |
 | `client.apps` | App registry, discovery + routing (`create`, `routeFor`, `marketplace`), visibility, and player-code admission mode / allow-list administration. The safety log's state for players (`recording`, readable with an app token) and the app's own documents (`setRequiredDocuments`). |
 | `client.moderation` | An app's safety reports for its moderators (`moderate_safety`): `reports`, `resolveReport`, `escalateReport`. See [Player safety](#player-safety). |
 | `client.appAccess` | Access tiers + per-user grants, and the feature keys a tier grants (`defineFeature`, `grantTierFeature`, `tierFeatures`, …), which a hub checks with the node API's `players.features`; timed bans (`suspend`, `unsuspend`) and `resyncTierGridPermissions`. |
@@ -755,6 +799,70 @@ through that logger, including an explicit warning when it cannot move. With non
 wired, a client that failed to re-discover and one that never tried look
 identical.
 
+**Requests re-discover too (18.42.0).** The client counts the requests in a row that got no
+answer: a network failure, a timeout, or a gateway's 502, 503, or 504 with no GraphQL
+errors. Any answer starts the count again, whatever it says, and a request you aborted
+counts for nothing. At `realtime.rediscoverAfterFailures` (3 by default, the number the
+realtime connection uses for its own failed connections) the client asks the shared origin
+where its app is served, and moves there: its requests, and its realtime connection with
+them. So a client that only makes requests, with no `udp.subscribe`, leaves an instance
+that has gone.
+
+- **The request that failed is not sent again.** A mutation that timed out may have been
+  applied. Your next request goes to the new address.
+- **The client knows its app** from its realtime subscription, from an app token it stored
+  (`portal.exchangeCode`, `refresh`, `adoptAppToken`, `exchangeManagedPlayerAssertion`,
+  `signInWithMinecraft`), or from `appId` in its configuration. `client.activeAppId()`
+  returns it. A client that knows no app logs one warning and stays where it is: give a
+  client you handed a minted token with `setToken` its `appId`.
+- **The client remembers the addresses it could not reach:** eight at most, five minutes
+  each. When the shared origin's answer names one of them, the client moves to the shared
+  origin itself (`discoveryUrl`), which has just answered. Requests then go through the
+  shared origin until something moves the client again.
+- **The shared origin's answer is followed by one rule,** the rule for every address a
+  server names (below). An answer that fails it is logged and not followed. A
+  `realtime.rediscover` callback of your own is your word, and is followed as it is.
+- **`realtime.rediscoverAfterFailures: 0`** switches the requests' count off. A client with
+  no `discoveryUrl` and no `rediscover` callback never re-discovers, as before.
+- **The question waits 10 seconds at most** (or the client's `timeout` when that is
+  shorter). The request that reached the count waits for it before it fails.
+
+**You can say what you could not reach, and learn what happened.**
+
+```ts
+const result = await game.rediscoverEndpoint({ unreachable: ['https://ck-api-3.example.com'] });
+// { moved, endpoint, onSharedOrigin, nowhereElse }
+```
+
+`rediscoverEndpoint` treats the address in use as one you could not reach. `moved` says the
+client is on another endpoint now, `endpoint` is the GraphQL endpoint in use, `onSharedOrigin`
+says that endpoint is the shared origin, and `nowhereElse` says the client asked and had
+nowhere to go. It never throws. A bare `GraphQLClient` gets the same signal from
+`setUnreachableHandler(afterFailures, handler)`.
+
+### One rule for an address a server names
+
+A client is told where to go in four ways: a `WRONG_DATACENTER` refusal, the binary relay's
+request to reconnect elsewhere, the shared origin's answer to a re-discovery (and the move
+to the shared origin itself), and the address a token refresh answers. Each move takes the
+client's token with it, so the client follows a named address only when all of this holds
+(18.42.0):
+
+| The rule | Followed | Not followed |
+| --- | --- | --- |
+| The address is on the estate the client is on: the same host, or the same site (the last two labels of the name) | `ck.example.com` to `ck-api-2.example.com` | `ck.example.com` to `ck.example.org`, or to `ck.example.com.other.example` |
+| When either host is an IP address, the two are the same host | `203.0.113.1` to `203.0.113.1:8443` | `203.0.113.1` to `203.0.113.2`, or a name to an IP address |
+| A client on `https` or `wss` stays on `https` or `wss` | `https` to `https` or `wss`; `http` to `http` (local development) | `https` to `http` or `ws` |
+
+- **An address that fails the rule is logged and not followed.** The client stays where
+  it is.
+- **A `WRONG_DATACENTER` refusal that fails it comes back to you as it is,** with no
+  retry. Through 18.41.0 the client followed any address such a refusal named.
+- **Both addresses of a move are checked:** the one for requests and the one for the
+  WebSocket.
+- **An address your own code names is your word:** a `realtime.rediscover` callback, or
+  `client.graphql.setEndpoint`.
+
 ## Spatial sends
 
 ```ts
@@ -914,6 +1022,71 @@ await actor.sendToActor(
 The world helpers are thin wrappers over `client.udp.*` with the appId
 pre-bound — convenient for browser games. Advanced callers can always use
 `client.udp.*` with the generated GraphQL input types directly.
+
+## Recorded voxel edits: count them and remove them
+
+Every voxel a player places or breaks is recorded as an edit, one for each voxel position
+that holds one. `client.voxels.listByDistance` reads the edits back, and `client.chunks.get`
+applies them to the chunk it returns. With SDK 18.42.0 and Application API v2.95.0,
+`client.voxels` also counts an app's recorded edits and removes them. Both need
+`manage_apps` on the app: call them with an app token of an account that holds it, as you
+call `voxels.rollback`.
+
+```ts
+// How much does the app's edit log hold?
+const { edits, chunks } = await game.voxels.count({ appId });
+
+// What would a removal take? A removal is a dry run unless you pass dryRun: false.
+const preview = await game.voxels.delete({ appId, lowChunk, highChunk });
+
+// Remove the edits in the box. One call removes for a bounded time, so repeat until complete.
+const done = await game.voxels.deleteUntilComplete({ appId, lowChunk, highChunk, dryRun: false });
+if (!done.complete) {
+  // maxCalls was reached first: call again with the same input.
+}
+```
+
+| Call | Application API | Answer |
+| --- | --- | --- |
+| `count(selection)` | `voxelUpdateCount` | `edits` (a decimal string) and `chunks` |
+| `delete(input)` | `deleteVoxelUpdates` | `dryRun`, `edits` and `chunks` (removed by this call, or in a dry run what matches), and `complete` |
+| `deleteUntilComplete(input, { maxCalls? })` | `deleteVoxelUpdates`, called again until `complete` | `dryRun`, the summed `edits` and `chunks`, `calls`, and `complete` |
+
+- **A selection is a box, a time window, or both.** The box is `lowChunk` and `highChunk`,
+  both inclusive, of any size. The window is `from` and `to`, both inclusive, on each
+  edit's `createdAt`. An edit carries the time of its last write: a position edited twice
+  has the later time, and a reverted edit has the time of the rollback. `count` with only
+  an `appId` counts every edit of the app.
+- **A removal is a dry run unless you pass `dryRun: false`.** The Application API's default
+  is a dry run, and the SDK sends `dryRun` only when you give it. A dry run removes nothing
+  and answers what the same call with `dryRun: false` would remove.
+- **Removed edits cannot be brought back.** A later `voxels.rollback` does not restore them.
+- **A removal with no selection is refused.** To remove every edit of the app, pass
+  `everything: true`. `everything: true` together with a box or a window is refused too.
+- **One call removes for a bounded time,** about 15 seconds at the longest. When `complete`
+  is false, matching edits are left: call again with the same input. `deleteUntilComplete`
+  does that for up to `maxCalls` calls (`VOXEL_UPDATES_DELETE_MAX_CALLS`, 40, unless you
+  pass your own) and sums `edits` as a BigInt. Its `chunks` is the sum of each call's
+  number, so a chunk that two calls removed from is counted twice.
+- **Where an edit is removed, the chunk reads as it did before the edit:** its stored grid
+  if it has one, otherwise whatever the game generates there. Stored chunk grids are not
+  touched. The edit history (`voxels.history`) keeps every edit and records each removal.
+- **The app's hubs hear a removal** as they hear any voxel change, unless one call removed
+  edits from more than 2,048 chunks. A hub that mirrors the world reads it again after a
+  removal that large.
+
+**Keeping a region current with `since`.** Pass `voxels.listByDistance` the newest
+`createdAt` you have read, less a few seconds. An edit's `createdAt` is the time it was
+taken, and it becomes readable a moment later, so a read from exactly the newest time can
+miss an edit taken just before it and stored just after. Reading the overlap again returns
+edits you already hold.
+
+| What happened | Does a read with `since` show it? |
+| --- | --- |
+| A new edit, or a position edited again | Yes |
+| An edit reverted by `voxels.rollback` | Yes. The reverted edit carries the rollback's time |
+| A whole-chunk write (`chunks.update`) that replaced a chunk's earlier edits | No. The chunk's own time moves: read `chunks.byDistance` with its `since` |
+| Edits removed by `voxels.delete` | No. Read the region again after a removal |
 
 ## Grids: player code inside one grid
 
@@ -1344,32 +1517,77 @@ fleet.close();
 
 ### The org token that opens a session keeps it and ends it
 
-`client.fleetSessions` (also `client.admin.fleetSessions`) wraps the three Application API
-calls. Each takes the org token as the client's bearer. Each refuses to run in a browser
-page or a page's worker: it runs on Node, Bun, Deno, and server-side workers (the Cloudflare
-Workers runtime and Vercel's Edge Runtime).
+`client.fleetSessions` (also `client.admin.fleetSessions`) wraps the four Application API
+calls. A game server makes them with the org token as the client's bearer. With an org
+token, each refuses to run in a browser page or a page's worker: it runs on Node, Bun, Deno,
+and server-side workers (the Cloudflare Workers runtime and Vercel's Edge Runtime).
 
 | Call | Application API | Answer |
 | --- | --- | --- |
 | `open(appId)` | `openFleetSession` | `token` (64 characters), `gameTokenId`, `appId`, `expiresAt` (24 hours away), `maxPlayers`, and the realtime `server` (`ip4`, `ip6`, `clientPort`) |
 | `refresh({ appId, gameTokenId, currentServer? })` | `refreshFleetSession` | The same token and `gameTokenId`, with `expiresAt` moved to 24 hours from now |
 | `close({ appId, gameTokenId })` | `closeFleetSession` | `true` when a session was ended |
+| `list(orgId, { appId? })` | `fleetSessions` | The organization's open sessions (18.42.0, Application API v2.95.0): each one's `gameTokenId`, `appId`, `orgTokenId`, `maxPlayers`, `openedAt`, `refreshedAt`, and `expiresAt` |
 
 - **One org token owns a session.** `refresh` and `close` work with the org token that
   opened the session. Another org token of the same organization gets `NOT_FOUND` from
-  `refresh` and `false` from `close`.
+  `refresh` and `false` from `close`. An admin of the organization closes any of its
+  sessions: see
+  [A killed server leaves its session open](#a-killed-server-leaves-its-session-open).
 - **Revoking an org token ends what it opened:** every fleet session and every hub
   connection.
 - **A session ends at its `expiresAt`** when it is neither refreshed nor closed: 24 hours
   after it was opened or last refreshed.
-- **Limits.** An organization holds at most 512 fleet sessions at once, and a session
-  carries at most 256 players, unless an operator set other numbers for the organization.
-  `managedPlayers.settings(orgId)` reports the organization's numbers (18.41.0), and the
-  answer's `maxPlayers` is the session's own number. Open one session for each game server.
+- **Limits.** An organization holds a limited number of fleet sessions at once, and a
+  session carries a limited number of players. `managedPlayers.settings(orgId)` reports the
+  organization's numbers (`maxFleetSessions` and `maxFleetPlayers`, 18.41.0) and how many
+  sessions it holds now (`fleetSessionsOpen`, 18.42.0). The answer's `maxPlayers` is the
+  session's own number. Open one session for each game server.
 - **The fleet token is a signing key.** The Application API does not accept it as a bearer.
 
 `FleetSession` makes no Application API call. A server that calls the API with its own HTTP
 client gives `FleetSession` the same fields.
+
+### A killed server leaves its session open
+
+A game server that stops cleanly closes its session. A server that is killed leaves its
+session open, and the session counts toward the organization's sessions until it expires,
+up to 24 hours later. With SDK 18.42.0 and Application API v2.95.0 you list the open
+sessions and end the ones that stopped servers left.
+
+```ts
+// `api` holds the org token that opened the sessions. An admin's client works the same way.
+const open = await api.fleetSessions.list(orgId, { appId });
+
+// A game server refreshes its session once 12 of its 24 hours have passed
+// (fleet.refreshDue()). A session kept longer ago than that belongs to a server that has gone.
+const refreshIntervalMs = 12 * 60 * 60 * 1000;
+const marginMs = 60 * 60 * 1000;
+for (const session of open) {
+  const kept = Date.parse(session.refreshedAt);
+  if (Date.now() - kept > refreshIntervalMs + marginMs) {
+    await api.fleetSessions.close({ appId: session.appId, gameTokenId: session.gameTokenId });
+  }
+}
+```
+
+- **Who lists.** An org token with scope `fleet:session` lists its own organization's
+  sessions. Its app list, if it has one, limits what it sees. An admin of the organization
+  lists them with a session that holds `manage_players`.
+- **Who closes.** An org token closes the sessions it opened, so a fleet whose servers
+  share one org token ends a stopped server's session from any server. An admin of the
+  organization, with a session that holds `manage_players`, closes any session of the
+  organization, whichever org token opened it. Another org token still gets `false`.
+- **A listed session carries no token.** `orgTokenId` is the id of the org token that
+  opened the session. A session's token is given once, to the server that opened it.
+- **`refreshedAt` is when the session was opened or last refreshed,** and `expiresAt` is 24
+  hours after it. The list does not say whether a server is connected to a session now.
+- **`managedPlayers.settings(orgId)` reports `fleetSessionsOpen`:** the sessions the
+  organization holds now, over all its apps. `maxFleetSessions` is the most it may hold, so
+  the difference is how many more it may open. `settings` needs Application API v2.95.0
+  from 18.42.0 on.
+- **An admin's session runs in a page.** With a session as the bearer, `list` and `close`
+  run in a browser page. With an org token they refuse to, as every org-token call does.
 
 ### Carrying a player takes one message and proof of the player's token
 
@@ -1424,7 +1642,10 @@ is why your server stops sending before it hands the player off.
 
 A player's token expires. Whoever holds the token refreshes it with `refreshAppToken`
 before then, and the answer has a new token and a new `gameTokenId`. Carry the player again
-with both, and name the id the player is carried under now:
+with both, and name the id the player is carried under now. If a refresh gets no answer,
+send it again with the token you still hold: within a minute the answer is the same new
+token (Application API v2.95.0; see
+[Token refresh during gameplay](#token-refresh-during-gameplay)).
 
 ```ts
 const result = await fleet.carry({
@@ -1666,7 +1887,8 @@ await hubs.callAs(carry.userId, 'player', playerKey, 'grant', { gold: 10 }); // 
 
 ### Refusals carry a code
 
-The four calls raise `CrowdyGraphQLError`. Branch on `extensions.code` with these readers:
+The `fleetSessions` calls and `exec.serverEndpoint` raise `CrowdyGraphQLError`. Branch on
+`extensions.code` with these readers:
 
 | `extensions.code` | Meaning | Reader |
 | --- | --- | --- |
@@ -1676,8 +1898,8 @@ The four calls raise `CrowdyGraphQLError`. Branch on `extensions.code` with thes
 | `NOT_FOUND` | `refresh`: the session expired, was closed, or was opened with another org token | `fleetSessionNotFoundOf(err)` |
 | `PLATFORM_BUSY` | The platform could not start the call in time. Wait `retryAfterMs`, then call again | `platformBusyOf(err)` |
 | `ORG_LEGAL_ACCEPTANCE_REQUIRED` | An admin has not accepted the current Org-Managed Players Addendum | `orgLegalAcceptanceRequiredOf(err)` |
-| `FORBIDDEN` | Fleet sessions are not switched on for the organization, or the org token lacks the `fleet:session` scope | `err.code` |
-| `SCOPE_MISSING` | The app is not in the org token's app list | `err.code` |
+| `FORBIDDEN` | Fleet sessions are not switched on for the organization, or the org token lacks the `fleet:session` scope. `list` and `close` with a session: the user does not hold `manage_players` in the organization. `list`: the app is not one of the organization's | `err.code` |
+| `SCOPE_MISSING` | The app is not in the org token's app list. `list`: the org token belongs to another organization | `err.code` |
 
 ### Keep the tokens out of your logs, and know what a replay can do
 
@@ -1947,6 +2169,9 @@ on a fleet session's refresh), and `platformBusyOf(err)` (`PLATFORM_BUSY`, with 
 The platform's `retryAfterMs` runs from 200 ms to 10 seconds. `retryWaitMs(retryAfterMs)`
 (18.41.0) is the wait to make on it: 0 for a hint of 0 or below, and 30 seconds
 (`MAX_RETRY_AFTER_WAIT_MS`) at most. The SDK's own waits on a server's hint go through it.
+`serverStatus.serverWithLeastClients()` asks once: after `PLATFORM_BUSY` the SDK does not
+ask again, so wait `retryWaitMs(retryAfterMs)` before your next call, and make that call
+from one place.
 
 The player gate and player safety (18.24.0): `legalAcceptanceRequiredOf(err)`
 (`LEGAL_ACCEPTANCE_REQUIRED`, with the `missingDocuments`), `ageRequiredOf(err)` (`AGE_REQUIRED`),
@@ -1976,6 +2201,13 @@ await client.voxels.rollback({ ...input, idempotencyKey: key }); // input field
 ```
 
 The key parameter is optional and trailing, so it's safe to omit.
+
+`portal.refresh()` needs no key. From Application API v2.95.0 a refresh sent again with the
+old token within a minute answers the same new token, and the SDK sends a refresh again
+itself when no answer came (see
+[Token refresh during gameplay](#token-refresh-during-gameplay)). It is the one mutation
+the SDK sends again. `voxels.delete` is safe to repeat as well: the same input removes
+whatever still matches.
 
 ## Low-level GraphQL access
 
