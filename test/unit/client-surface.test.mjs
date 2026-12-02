@@ -65,7 +65,10 @@ test('client exposes the full management + game sub-client surface', async () =>
     'consentClientMod', 'trustAuthor', 'modClientArtifact', 'modClientArtifactBytes',
     // An organization's game server (Application API v2.89.0, ck-exec 0.25.0).
     'serverEndpoint', 'connectAsServer',
+    // Whether a call-as needs the player's pass (18.43.0, Application API v2.96.0).
+    'callAsPolicy', 'setCallAsPolicy',
   ]);
+  assertMethods(client.portal, 'portal', ['playerPass', 'refresh', 'adoptAppToken']);
   // Fleet sessions: the calls an organization's game server makes with its org token, and
   // the list of open sessions (18.42.0), which an admin's session reads too.
   // The realtime session itself is the Node entry point, `@crowdedkingdoms/crowdyjs/fleet`.
