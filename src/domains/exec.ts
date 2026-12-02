@@ -1141,7 +1141,8 @@ export class ExecConnection {
    * @param pass - The player's pass, {@link EXEC_PASS_MAX_BYTES} bytes at most.
    * @param options - `timeoutMs`: how long to wait for the reply.
    * @throws {CrowdyExecError} `Denied`, with nothing sent, on a connection that is not a
-   *   server's; `Unavailable` or `DeadlineExceeded` when no reply came.
+   *   server's; `Unavailable` or `DeadlineExceeded` when no reply came. The gateway may
+   *   have taken the pass all the same: vouch again, which replaces the earlier one.
    * @throws {TypeError} | {RangeError} with nothing sent, for a pass that is not a string, is
    *   empty or is longer than {@link EXEC_PASS_MAX_BYTES}, and for a player that is not a
    *   user id.
