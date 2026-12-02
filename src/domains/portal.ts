@@ -104,6 +104,16 @@ export interface AppTokenResponse {
   /** Browser launch URL for this app, if configured. */
   launchUrl: string | null;
   /**
+   * A player pass for this token's user and app (18.43.0, Application API v2.96.0): a signed
+   * statement from Crowded Kingdoms that this player is signed in to this app. The
+   * organization's game server shows it on its hub connection (`ExecConnection.vouch`), and
+   * an app that requires a pass then takes the hub calls the server makes for the player.
+   * It expires when the token does, and each refresh answers a new one. It signs nobody in
+   * and opens no connection. Keep it on your servers, and out of your logs. Null when hubs
+   * are not set up on the tier; absent from an answer you were given that did not select it.
+   */
+  playerPass?: string | null;
+  /**
    * Set only by `refresh(currentServer)`: the replication server the NEW token was just
    * authorized on -- the one the caller said it is connected to. When present, keep the
    * UDP session and start signing with the new token; when null (or the caller passed
@@ -157,7 +167,7 @@ export class BrowserSessionPkceStore implements PkceStore {
 }
 
 const APP_TOKEN_FIELDS =
-  'token gameTokenId userId appId expiresAt applicationApiUrl applicationApiWsUrl gameApiUrl: applicationApiUrl gameApiWsUrl: applicationApiWsUrl discoveryUrl launchUrl runtimeGate { status reason }';
+  'token gameTokenId userId appId expiresAt applicationApiUrl applicationApiWsUrl gameApiUrl: applicationApiUrl gameApiWsUrl: applicationApiWsUrl discoveryUrl launchUrl playerPass runtimeGate { status reason }';
 
 const MintAppTokenDocument = parse(
   `mutation MintAppToken($input: MintAppTokenInput!) { mintAppToken(input: $input) { ${APP_TOKEN_FIELDS} } }`,
@@ -199,6 +209,18 @@ const RefreshAppTokenOnServerDocument = parse(
   { refreshAppToken: AppTokenResponse },
   { currentServer: CurrentServer }
 >;
+
+/** {@link PortalAPI.playerPass}'s answer: a player pass and when it expires. */
+export interface PlayerPass {
+  /** The pass, for `ExecConnection.vouch`. Keep it on your servers, and out of your logs. */
+  pass: string;
+  /** ISO-8601 UTC: the expiry of the app token the call was made with. */
+  expiresAt: string;
+}
+
+const PlayerPassDocument = parse(
+  `query PlayerPass { playerPass { pass expiresAt } }`,
+) as TypedDocumentNode<{ playerPass: PlayerPass }, Record<string, never>>;
 
 const ExchangeManagedPlayerAssertionDocument = parse(
   `mutation ExchangeManagedPlayerAssertion($input: ExchangeManagedPlayerAssertionInput!) { exchangeManagedPlayerAssertion(input: $input) { ${APP_TOKEN_FIELDS} } }`,
@@ -672,6 +694,26 @@ export class PortalAPI {
         if (this.session.getToken() !== held) throw error;
       }
     }
+  }
+
+  /**
+   * A player pass for the app token this client holds (`playerPass`; 18.43.0, Application
+   * API v2.96.0): for that token's player and app, expiring when the token does. For a game
+   * server that was given a player's token without the answer the token came in. Every
+   * call that answers an app token already answers a pass with it
+   * ({@link AppTokenResponse.playerPass}), so a server that keeps those answers does not
+   * need this. The server shows the pass on its hub connection with `ExecConnection.vouch`.
+   *
+   * **The bearer is the player's app token.** The SDK sends whatever token the client
+   * holds and lets the Application API refuse another kind: a session token is refused
+   * `APP_TOKEN_REQUIRED` (`appTokenRequiredOf`) and an org token `ORG_TOKEN_NOT_ALLOWED`.
+   * An org token is what a pass is proof against, so it cannot ask for one. A player whose
+   * access to the app has ended is refused with the reason, as at sign-in. Read-only: it
+   * stores nothing on this client.
+   */
+  async playerPass(): Promise<PlayerPass> {
+    const data = await this.api.request(PlayerPassDocument, {});
+    return { pass: data.playerPass.pass, expiresAt: data.playerPass.expiresAt };
   }
 
   // ----- Org-managed players ---------------------------------------------------

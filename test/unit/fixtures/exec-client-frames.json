@@ -1,5 +1,5 @@
 {
-  "about": "ck-exec client protocol frames (crates/ckx-proto/src/client.rs), one WebSocket binary message each, as hex. crates/ckx-proto/tests/client_golden.rs checks them against the encoder and decoder; client SDKs (CrowdyJS, CrowdyCPP, CrowdyPy) test their codecs against a copy of this file. A callAs frame's player is a 64-bit id, written here as a decimal string because it can exceed JavaScript's safe integers; only a server connection may send the frame.",
+  "about": "ck-exec client protocol frames (crates/ckx-proto/src/client.rs), one WebSocket binary message each, as hex. crates/ckx-proto/tests/client_golden.rs checks them against the encoder and decoder; client SDKs (CrowdyJS, CrowdyCPP, CrowdyPy) test their codecs against a copy of this file. A callAs or vouch frame's player is a 64-bit id, written here as a decimal string because it can exceed JavaScript's safe integers; only a server connection may send either frame. A vouch frame's pass is the Application API's playerPass, sent as it was received; the pass here is a stand-in of the same shape, not a signed one. A pass is at most 2,048 bytes (one is about 400): a host does not decode a vouch whose pass is longer, and ends the session. A reply to a vouch is ok with no payload, or denied with a UTF-8 payload that starts `PASS_INVALID: `; a call-as an app refuses for want of a pass is denied with a UTF-8 payload that starts `PASS_REQUIRED: `. Match the code before the colon; the sentence after it may change.",
   "client": [
     {
       "name": "call",
@@ -105,6 +105,26 @@
         "payloadHex": "c0"
       },
       "hex": "05060000000000000000000000056c6f6262790000067265706f7274c0"
+    },
+    {
+      "name": "vouch: a server shows a player's pass",
+      "frame": {
+        "kind": "vouch",
+        "rid": 7,
+        "player": "42",
+        "pass": "aGVhZGVy.Y2xhaW1z.c2lnbmF0dXJl"
+      },
+      "hex": "06070000002a000000000000001e00614756685a4756792e593278686157317a2e63326c6e626d463064584a6c"
+    },
+    {
+      "name": "vouch with a player id past 2^53",
+      "frame": {
+        "kind": "vouch",
+        "rid": 4294967295,
+        "player": "18446744073709551614",
+        "pass": "aGVhZGVy.Y2xhaW1z.c2lnbmF0dXJl"
+      },
+      "hex": "06fffffffffeffffffffffffff1e00614756685a4756792e593278686157317a2e63326c6e626d463064584a6c"
     }
   ],
   "server": [
@@ -137,6 +157,36 @@
         "payloadHex": ""
       },
       "hex": "810a00000006"
+    },
+    {
+      "name": "reply denied: a call-as that needs a pass",
+      "frame": {
+        "kind": "reply",
+        "rid": 11,
+        "status": 6,
+        "payloadHex": "504153535f52455155495245443a2074686973206170702074616b657320612063616c6c20666f72206120706c61796572206f6e6c7920776974682074686520706c61796572277320706173733b20766f75636820666f7220706c617965722034322c207468656e2063616c6c20616761696e"
+      },
+      "hex": "810b00000006504153535f52455155495245443a2074686973206170702074616b657320612063616c6c20666f72206120706c61796572206f6e6c7920776974682074686520706c61796572277320706173733b20766f75636820666f7220706c617965722034322c207468656e2063616c6c20616761696e"
+    },
+    {
+      "name": "reply denied: a vouch whose pass was not taken",
+      "frame": {
+        "kind": "reply",
+        "rid": 12,
+        "status": 6,
+        "payloadHex": "504153535f494e56414c49443a207468652070617373206861732065787069726564"
+      },
+      "hex": "810c00000006504153535f494e56414c49443a207468652070617373206861732065787069726564"
+    },
+    {
+      "name": "reply ok to a vouch, empty payload",
+      "frame": {
+        "kind": "reply",
+        "rid": 7,
+        "status": 0,
+        "payloadHex": ""
+      },
+      "hex": "810700000000"
     },
     {
       "name": "push",
