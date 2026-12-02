@@ -147,6 +147,20 @@ mutation ExecActivateVersion($appId: BigInt!, $version: Int!) {
   }
 }
 
+query ExecCallAsPolicy($appId: BigInt!) {
+  execCallAsPolicy(appId: $appId) {
+    appId
+    requiresPass
+  }
+}
+
+mutation SetExecCallAsPolicy($input: SetExecCallAsPolicyInput!) {
+  setExecCallAsPolicy(input: $input) {
+    appId
+    requiresPass
+  }
+}
+
 mutation ExecSetEnabled($appId: BigInt!, $enabled: Boolean!, $nodeType: String) {
   execSetEnabled(appId: $appId, enabled: $enabled, nodeType: $nodeType) {
     ...ExecAppStatusFields

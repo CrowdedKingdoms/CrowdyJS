@@ -47,7 +47,7 @@
  */
 
 /** The published package version. Mirrors `package.json`. */
-export const VERSION = '18.42.0';
+export const VERSION = '18.43.0';
 
 export { LbCookieStore } from './lb-cookie-store.js';
 export {
@@ -254,10 +254,12 @@ export {
   assertionRejectedOf,
   orgLegalAcceptanceRequiredOf,
   ORG_TOKEN_REQUIRED_CODE,
+  APP_TOKEN_REQUIRED_CODE,
   FLEET_SESSION_LIMIT_CODE,
   NOT_FOUND_CODE,
   PLATFORM_BUSY_CODE,
   orgTokenRequiredOf,
+  appTokenRequiredOf,
   fleetSessionLimitOf,
   fleetSessionNotFoundOf,
   platformBusyOf,
@@ -416,6 +418,7 @@ export {
   isEmailConfirmationRequiredError,
   type AppRuntimeGate,
   type AppTokenResponse,
+  type PlayerPass,
   type CurrentServer,
   type PortalAuthorizationCode,
   type PortalConsentState,
@@ -500,6 +503,9 @@ export {
   EXEC_CLOSE_ACCESS_ENDED,
   CrowdyExecError,
   EXEC_STATUSES,
+  EXEC_PASS_REQUIRED,
+  EXEC_PASS_INVALID,
+  EXEC_PASS_MAX_BYTES,
   execStatus,
   execGatewayRefusal,
   execWireIntegers,
@@ -531,6 +537,8 @@ export {
   type ExecAppStatus,
   type OrgComputeCeiling,
   type ExecRestartResult,
+  type ExecCallAsPolicy,
+  type ExecVouchResult,
   type ExecEndpointStat,
   type ExecEndpointStatsOptions,
   ExecModScope,

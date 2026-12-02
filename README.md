@@ -36,6 +36,7 @@ so it needs that Application API or newer; promote the Application API before th
 
 | CrowdyJS | Needs the Application API (ck-api) |
 | --- | --- |
+| 18.43.0 | v2.96.0 or later: every call that answers an app token selects `playerPass` (`portal.mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, `signInWithMinecraft`), and `portal.playerPass`, `exec.callAsPolicy`, and `exec.setCallAsPolicy` are new. Through 18.42.0 those token calls needed v2.90.0. `ExecConnection.vouch` needs hub servers on ck-exec 0.27.0. Every other call needs what 18.42.0 needs |
 | 18.42.0 | v2.95.0 or later: `managedPlayers.settings` selects `fleetSessionsOpen`, and `fleetSessions.list`, `voxels.count`, `voxels.delete`, and `voxels.deleteUntilComplete` are new. An organization admin's `fleetSessions.close` and a refresh sent again after a lost answer rely on v2.95.0 too. Every other call needs what 18.41.0 needs. The client uses the address a refresh answers, a rule made for v2.95.1 and later (see [Token refresh during gameplay](#token-refresh-during-gameplay)) |
 | 18.41.0 | v2.90.0 or later: every call that answers an app token selects `userId` (`portal.mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, `signInWithMinecraft`), and `managedPlayers.deleteMany` is new. Through 18.40.1 those token calls needed v2.85.0. `managedPlayers.settings` selects the fleet limits of v2.89.0, and `exec.orgComputeCeiling` reads v2.88.0's. A fleet session's not-present reports need realtime servers v0.51.0 |
 | 18.40.1 | as 18.40.0 |
@@ -398,8 +399,10 @@ before the instance is gone.
   [One rule for an address a server names](#one-rule-for-an-address-a-server-names).
 - **`followRefreshAddress: false`** in the client's configuration keeps the client on the
   endpoint you gave it. Use it in a page whose content policy names only the shared origin.
-- **Against an Application API before v2.95.1** a refresh answer names another instance in
-  service most of the time. Following it is harmless: each such address serves the app.
+- **Against an Application API before v2.95.1** a refresh answer names the instance with the
+  fewest realtime connections, another one most of the time. Each such address serves the
+  app, but clients that only make requests are not counted, so they can all be sent to one
+  instance. Set `followRefreshAddress: false` on such clients against an older API.
 
 `game.portal.refresh()` remains available for clients with no active UDP
 lifecycle to preserve. A **native (direct-UDP) client** should pass the server it
@@ -507,7 +510,7 @@ is refused `FORBIDDEN`.
 | `client.users` | `me` (with `ageBracket` and `country`), `updateGamertag`, profile reads; `playerProfile` / `playerProfiles` (up to 100) for other players' public `{ userId, gamertag, disambiguation }`. |
 | `client.safety` | The player's own controls in an app (app token): voice and video scopes (`commSettings`, `setCommSettings`), a parent's consent (`requestParentalConsent`), contacts, blocks and reports (`fileReport`). See [Player safety](#player-safety). |
 | `client.session` | Token store, `restore()`, `getToken()`, manual `setToken()`. |
-| `client.portal` | App-scoped token minting (`mintAppToken`) and the cross-origin PKCE entry flow (`beginEntry` / `handleAuthorizeRequest` / `completeEntry` / `refresh`). For an org-managed player, `adoptAppToken` stores the token its organization minted and `exchangeManagedPlayerAssertion` trades the organization's signed assertion. Crowded Kingdoms' own apps sign Minecraft players in (`minecraftChallenge`, `signInWithMinecraft`). |
+| `client.portal` | App-scoped token minting (`mintAppToken`) and the cross-origin PKCE entry flow (`beginEntry` / `handleAuthorizeRequest` / `completeEntry` / `refresh`). `playerPass()` answers a player pass for the app token in hand (18.43.0). For an org-managed player, `adoptAppToken` stores the token its organization minted and `exchangeManagedPlayerAssertion` trades the organization's signed assertion. Crowded Kingdoms' own apps sign Minecraft players in (`minecraftChallenge`, `signInWithMinecraft`). |
 | `client.hosting` | **Deprecated.** Crowded Kingdoms no longer hosts games (retired 2026-10-29): the hosting API answers `CONTENT_HOSTING_DISABLED` on every tier, and its reads return null or an empty list. The methods (`claim`, `beginPublish` / `completePublish` / `abandonPublish`, `setEnabled`, `game(slug)`, `listed()`) and the Node helper `publishDirectory` (`@crowdedkingdoms/crowdyjs/hosting`) remain in the package. See [Hosting your game](#hosting-your-game). |
 | `client.platform` | Public platform configuration (`config()`) and the territory list (`territoryPolicies()`). |
 | `client.serverStatus` | `gameClientBootstrap(appId)` — per-app version info, UDP status, spatial limits. |
@@ -1887,9 +1890,82 @@ await hubs.callAs(carry.userId, 'player', playerKey, 'grant', { gold: 10 }); // 
   again.
 - **On any other connection `callAs` is refused locally** with `Denied`, and nothing is
   sent.
+- **An app can require the player's pass for `callAs`.** See
+  [A call for a player can require the player's pass](#a-call-for-a-player-can-require-the-players-pass).
 - **The connection reconnects** with a fresh server connect token, as a player's does.
   `onAccessEnded` fires when the org token is revoked or fleet sessions are switched off.
   On Node before 22, pass `{ WebSocket }` from the `ws` package, as for `connect`.
+
+### A call for a player can require the player's pass
+
+By default the hubs take your server's word for the player a `callAs` names. That fits your
+organization's own managed players. For people who play with their own Crowded Kingdoms
+accounts, an app can require proof: a player pass. A pass is a signed statement from
+Crowded Kingdoms that this player is signed in to this app. With SDK 18.43.0, Application
+API v2.96.0, and hub servers on ck-exec 0.27.0, your server shows the pass on its hub
+connection, and the app's hubs then take its calls for that player.
+
+```ts
+// Every answer that carries an app token carries the player's pass.
+const pass = signIn.playerPass; // or: (await playerClient.portal.playerPass()).pass
+
+const shown = await hubs.vouch(signIn.userId, pass);
+if (!shown.ok) console.warn(shown.error.passInvalid ? 'the pass was not taken' : shown.error.status);
+
+try {
+  await hubs.callAs(signIn.userId, 'player', playerKey, 'grant', { gold: 10 });
+} catch (err) {
+  if (err.passRequired) {
+    // No live pass for this player on this connection: vouch, then call again.
+  }
+}
+
+// The app's developer turns the requirement on, after its servers vouch.
+await studio.exec.setCallAsPolicy({ appId, requiresPass: true });
+```
+
+| Call | What it does |
+| --- | --- |
+| `AppTokenResponse.playerPass` | The pass for the token's player and app, on every answer that carries an app token. Null when hubs are not set up on the tier |
+| `portal.playerPass()` | `{ pass, expiresAt }` for the app token the client holds, when your server was given a token without its answer |
+| `hubs.vouch(player, pass)` | Shows the pass on a server connection. Resolves `{ ok: true }`, or `{ ok: false, error }` with the refusal |
+| `exec.callAsPolicy(appId)` | `{ appId, requiresPass }`: whether the app requires a pass |
+| `exec.setCallAsPolicy({ appId, requiresPass })` | Sets it. Needs `manage_apps` on the app, with a person's session |
+
+- **The SDK never vouches by itself. Your server calls `vouch`.** A hub server before
+  ck-exec 0.27.0 ends a session that is sent a message it does not know. Vouch where the
+  hub servers check passes: `setCallAsPolicy({ requiresPass: true })` succeeds only there,
+  and answers `FEATURE_DISABLED` elsewhere.
+- **A pass belongs to the connection.** Vouch again for each player after a reconnect
+  (`hubs.onReconnect`), and after each refresh of the player's token, with the pass that
+  refresh answered. A later vouch for a player replaces the earlier one.
+- **A pass expires when its app token does,** 30 minutes at most. A `callAs` after that is
+  refused until you vouch with a newer pass.
+- **Two refusals are readable on the error.** `err.passRequired` is true for a `callAs` the
+  app refused for want of a pass, before any handler ran. `error.passInvalid` is true for a
+  vouch whose pass was not taken: it expired, or it is for another player, app, or
+  organization. Both are `Denied`, with `PASS_REQUIRED: ` or `PASS_INVALID: ` at the start
+  of the message.
+- **`portal.playerPass()` takes the player's app token as the bearer.** The SDK sends the
+  token the client holds and the Application API refuses another kind: a session token
+  with `APP_TOKEN_REQUIRED` (`appTokenRequiredOf(err)`), an org token with
+  `ORG_TOKEN_NOT_ALLOWED`. An org token is what a pass is proof against, so it cannot ask
+  for one.
+- **The setting takes a person's session.** An org token and an app token are refused, so
+  a server's credential cannot switch the requirement off. `setCallAsPolicy` answers
+  `NOT_FOUND` for an app with no hubs deployed. A change reaches the hubs within about a
+  minute and needs no deploy.
+- **Turn the requirement on last,** after your servers vouch. From then on a call for a
+  player without a pass is refused.
+- **With the requirement off nothing changes.** A vouch is taken and `callAs` works with
+  or without one.
+- **A vouch counts as 4 calls** of the connection's call budget.
+- **Keep passes on your servers and out of your logs.** A pass signs nobody in and opens
+  no connection: it lets your organization's own server make hub calls for that player in
+  that app.
+- **Not in this release: a sign-out does not end a pass.** A pass stays good until it
+  expires, 30 minutes at most, also after the player signs out or loses access to the app.
+  No new pass is issued once the token is gone.
 
 ### Refusals carry a code
 
@@ -2348,7 +2424,8 @@ refresh them from an explicitly supplied source:
   `npm run agent-descriptors:drift -- --source <application-api-fixture>`; every
   build re-checks the digests.
 - The ck-exec client frames, `test/unit/fixtures/exec-client-frames.json`: a copy of
-  ck-exec's golden frames, which hold the call-as frame (`0x05`).
+  ck-exec's golden frames, which hold the call-as frame (`0x05`) and the vouch frame
+  (`0x06`).
 - The fleet session's golden vectors, in `test/unit/fleet-wire.test.mjs`: the test builds
   each one with `node:crypto` from the inputs in its header, which the other SDKs use too.
 
