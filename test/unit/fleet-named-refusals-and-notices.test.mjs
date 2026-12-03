@@ -558,38 +558,47 @@ test('a heartbeat refused for a player the session let go makes no report', asyn
   ]);
 });
 
-test('a named refusal that did not verify names its player to genericError alone', async () => {
+test('a named refusal that did not verify names nobody: it is handled as the three bytes it starts with', async () => {
   const h = await carrying();
   await h.fleet.sendActorUpdate(ME.gameTokenId, { chunk: CHUNK, uuid: UUID, state: 'AQID' });
   const before = h.state();
   const seq = await text(h);
   // Eleven bytes alone in their datagram, and as a member of an unsigned bundle: no HMAC, so
-  // anyone who can reach the socket could have sent them, with any id.
+  // anyone who can reach the socket could have sent them, with any id. genericError is
+  // called with three arguments: no player, as for a three-byte refusal.
   await h.receive(namedRefusal(seq, UNAUTHORIZED, PLAYER_ID));
   await h.receive(bundle(2, [namedRefusal(seq, UNAUTHORIZED, PLAYER_ID)]));
   assert.deepEqual(h.events.errors.slice(-2), [
-    { seq, code: 'UNAUTHORIZED', rest: [false, false, ME.gameTokenId] },
-    { seq, code: 'UNAUTHORIZED', rest: [false, false, ME.gameTokenId] },
+    { seq, code: 'UNAUTHORIZED', rest: [false, false] },
+    { seq, code: 'UNAUTHORIZED', rest: [false, false] },
   ]);
-  // A heartbeat's, unverified: no report either.
+  // A heartbeat's, unverified: a heartbeat's refusal by the sequence number, as three bytes
+  // would be, and no report.
   const beat = await h.nextHeartbeat();
   await h.receive(namedRefusal(beat.seq, UNAUTHORIZED, PLAYER_ID));
-  assert.deepEqual(h.events.errors.at(-1), { seq: beat.seq, code: 'UNAUTHORIZED', rest: [false, true, ME.gameTokenId] });
-  // The session's own, unverified.
-  await h.receive(namedRefusal(9, TOKEN_EXPIRED, 0));
-  assert.deepEqual(h.events.errors.at(-1), { seq: 9, code: 'TOKEN_EXPIRED', rest: [false, false, null] });
+  assert.deepEqual(h.events.errors.at(-1), { seq: beat.seq, code: 'UNAUTHORIZED', rest: [false, true] });
+  // The same number with another player's id, a stranger's, and id 0: the id changes nothing.
+  for (const id of [OTHER_PLAYER_ID, STRANGER, 0, FLEET_ID, -1n]) {
+    await h.receive(namedRefusal(beat.seq, UNAUTHORIZED, id));
+    assert.deepEqual(h.events.errors.at(-1), { seq: beat.seq, code: 'UNAUTHORIZED', rest: [false, true] }, `id ${id}`);
+  }
+  // The session's own, unverified: no `null` either. `null` is the server's signed word.
+  await h.receive(namedRefusal(seq, TOKEN_EXPIRED, 0));
+  assert.deepEqual(h.events.errors.at(-1), { seq, code: 'TOKEN_EXPIRED', rest: [false, false] });
+  assert.ok(h.events.errors.every((e) => e.rest.length === 2), 'no unverified refusal carried a fourth argument');
 
   assert.deepEqual(h.events.refused, []);
   assert.deepEqual(h.events.notPresent, []);
   assert.deepEqual(h.state(), before);
   const stats = h.fleet.stats();
-  assert.equal(stats.errorsReceived, 4);
-  assert.equal(stats.unverifiedErrorsReceived, 4);
-  assert.equal(stats.namedRefusalsReceived, 4);
+  assert.equal(stats.errorsReceived, 9);
+  assert.equal(stats.unverifiedErrorsReceived, 9);
+  assert.equal(stats.namedRefusalsReceived, 9, 'the form is counted');
   assert.equal(stats.sendRefusalsNamed, 0);
+  assert.equal(stats.sendRefusalsNotCarried, 0);
   assert.equal(stats.notPresentReports, 0);
-  assert.equal(stats.keepalivesRefused, 1, 'counted, as an unverified three-byte one is');
-  assert.equal(stats.ownSendsRefused, 1);
+  assert.equal(stats.keepalivesRefused, 6, 'counted by the sequence number, as an unverified three-byte one is');
+  assert.equal(stats.ownSendsRefused, 0, 'an unverified id 0 is not the session\u2019s own word');
 
   // A session that heard nothing but unverified named refusals is not connected by them.
   const unheard = harness();
@@ -597,9 +606,45 @@ test('a named refusal that did not verify names its player to genericError alone
   await unheard.receive(namedRefusal(0, UNAUTHORIZED, PLAYER_ID));
   assert.equal(unheard.fleet.status, 'connecting');
   assert.equal(unheard.events.errors.length, 1);
-  // One that verified is the server's word, and connects it.
+  // One that verified is the server's word, and connects it. Only then is there a player,
+  // or `null` for the session's own.
   await unheard.refuseNamed(0, 0);
   assert.equal(unheard.fleet.status, 'connected');
+  assert.deepEqual(unheard.events.errors.map((e) => e.rest.length), [2, 3]);
+  assert.equal(unheard.events.errors.at(-1).rest[2], null);
+});
+
+test('an unverified refusal of eleven bytes and one of three do the same, whatever id the eleven carry', async () => {
+  // The same traffic twice. One session is sent each unverified refusal in three bytes, the
+  // other in eleven with an id chosen to mislead: the carried player's, another carried
+  // player's, nobody's, 0.
+  const run = async (named) => {
+    const h = await carrying({}, { other: true });
+    await h.fleet.sendActorUpdate(ME.gameTokenId, { chunk: CHUNK, uuid: UUID, state: 'AQID' });
+    const ids = [PLAYER_ID, OTHER_PLAYER_ID, STRANGER, 0];
+    const forged = (seq, code, i) => (named ? namedRefusal(seq, code, ids[i % ids.length]) : refusal(seq, code));
+    let i = 0;
+    for (let round = 0; round < 6; round += 1) {
+      const sent = await text(h, round % 2 ? OTHER : ME);
+      await h.receive(forged(sent, UNAUTHORIZED, i++));
+      await h.receive(bundle(2, [forged(sent, TOKEN_EXPIRED, i++)]));
+      const beat = await h.nextHeartbeat();
+      await h.receive(forged(beat.seq, UNAUTHORIZED, i++));
+      await h.receive(forged(beat.seq, APP_PAUSED, i++));
+      await h.receive(forged((beat.seq + 100) & 0xff, UNAUTHORIZED, i++));
+    }
+    return h;
+  };
+  const three = await run(false);
+  const eleven = await run(true);
+  assert.equal(three.events.errors.length, 30);
+  assert.deepEqual(eleven.events, three.events, 'every handler was called the same, with the same arguments');
+  assert.deepEqual(eleven.state(), three.state());
+  const { namedRefusalsReceived: a, bytesReceived: _a, ...restA } = eleven.fleet.stats();
+  const { namedRefusalsReceived: b, bytesReceived: _b, ...restB } = three.fleet.stats();
+  assert.deepEqual(restA, restB, 'and every counter but the form\u2019s own');
+  assert.deepEqual([a, b], [30, 0]);
+  assert.deepEqual(eleven.socket.sent.map((d) => d.toString('hex').length), three.socket.sent.map((d) => d.toString('hex').length));
 });
 
 test('while a refreshed token\u2019s carry waits, a refusal that names the old id finds the player', async () => {
@@ -980,4 +1025,88 @@ test('the list of what was sent under a number stays short however long the sess
   const seq = await text(h);
   await h.refuseNamed(seq, PLAYER_ID, APP_PAUSED);
   assert.equal(h.events.refused.at(-1).sequence, seq);
+});
+
+test('the records of one sequence number are capped: sends past the players\u2019 budget drop the oldest, and are counted', async () => {
+  // A session of one player. Inside the platform's budget that player sends at most the
+  // burst (1,000) and 3 seconds of the rate (500 a second) while a record is kept: 2,500
+  // messages over 256 numbers, 10 a number, and 4 more for the session's own messages.
+  const h = harness({ session: grant({ maxPlayers: 1 }) });
+  await h.connect();
+  await h.carry();
+  const most = Math.ceil(2_500 / 256) + 4;
+  assert.equal(most, 14);
+
+  // At the budget: 2,500 messages in 3 seconds. Nothing is dropped.
+  for (let i = 0; i < 2_500; i += 1) {
+    await text(h);
+    if (i % 500 === 499) await h.advance(500);
+  }
+  assert.equal(h.fleet.stats().sendRecordsDropped, 0, 'a session at its players\u2019 budget never reaches the cap');
+  assert.ok(Math.max(...h.fleet.sentUnder.map((list) => list.length)) <= most);
+
+  // Far past it, in one instant: 6,000 more. Time prunes nothing, so only the cap bounds it.
+  for (let i = 0; i < 6_000; i += 1) await text(h);
+  const lengths = h.fleet.sentUnder.map((list) => list.length);
+  assert.ok(lengths.every((n) => n <= most), `at most ${most} a number, and ${Math.max(...lengths)} held`);
+  assert.equal(lengths.reduce((a, b) => a + b, 0), 256 * most, 'every number is full, and no fuller');
+  const dropped = h.fleet.stats().sendRecordsDropped;
+  assert.ok(dropped > 3_000 && dropped < 8_500, `${dropped} dropped`);
+
+  // The newest records are the ones kept: the last send is still matched, in both forms.
+  const seq = await text(h);
+  await h.refuseNamed(seq, PLAYER_ID, APP_PAUSED);
+  assert.deepEqual(h.events.refused.at(-1), {
+    playerGameTokenId: ME.gameTokenId,
+    userId: String(USER_ID),
+    sequence: seq,
+    code: 'APP_PAUSED',
+    carried: true,
+    heartbeat: false,
+  });
+  const beat = await h.fleet.sendHeartbeat(ME.gameTokenId, { chunk: CHUNK, uuid: UUID });
+  await h.refuse(beat);
+  assert.deepEqual(h.events.errors.at(-1).rest, [true, true], 'a three-byte refusal reads the newest record, which is never dropped');
+
+  // A larger session has more room: the cap follows maxPlayers.
+  const larger = harness({ session: grant({ maxPlayers: 256 }) });
+  await larger.connect();
+  await larger.carry();
+  for (let i = 0; i < 6_000; i += 1) await text(larger);
+  assert.equal(larger.fleet.stats().sendRecordsDropped, 0);
+});
+
+test('the cap drops the oldest records: a send within the newest is still matched, and one past them is only named', async () => {
+  // Two players: 5,000 messages in the window, 20 a number, and 4 more.
+  const h = harness({ session: grant({ maxPlayers: 2 }), actorHeartbeatMs: 0 });
+  await h.connect();
+  await h.carry();
+  await h.carry(OTHER, OTHER_USER);
+  const most = Math.ceil(5_000 / 256) + 4;
+  assert.equal(most, 24);
+  const flood = async (n) => {
+    for (let i = 0; i < n; i += 1) await text(h, OTHER);
+  };
+  // Every number is full of the other player's messages.
+  await flood(most * 256);
+
+  // ME's heartbeat, then the number comes round 22 more times: its record is the 23rd newest
+  // of 24, so it is still held, and its refusal by name makes the report.
+  const kept = await h.fleet.sendHeartbeat(ME.gameTokenId, { chunk: CHUNK, uuid: UUID });
+  await flood((most - 2) * 256);
+  await h.refuseNamed(kept, PLAYER_ID);
+  assert.equal(h.events.notPresent.length, 1, 'a record among the newest is not the one dropped');
+  assert.deepEqual(h.events.refused, []);
+
+  // Another actor's heartbeat, then the number comes round 24 times: the record is gone.
+  // The refusal still names the player, and is no longer known to be a heartbeat's.
+  const lost = await h.fleet.sendHeartbeat(ME.gameTokenId, { chunk: ELSEWHERE, uuid: OTHER_UUID });
+  await flood(most * 256);
+  await h.refuseNamed(lost, PLAYER_ID);
+  assert.equal(h.events.notPresent.length, 1, 'no report from a record that was dropped');
+  assert.deepEqual(h.events.refused, [
+    { playerGameTokenId: ME.gameTokenId, userId: String(USER_ID), sequence: lost, code: 'UNAUTHORIZED', carried: true, heartbeat: false },
+  ]);
+  assert.ok(h.fleet.stats().sendRecordsDropped > 0);
+  assert.ok(h.fleet.sentUnder.every((list) => list.length <= most));
 });

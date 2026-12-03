@@ -92,9 +92,17 @@ the name when there is one.
   exactly as before (`lastSentUnder`, `previousAt`), and the earlier ones still inside the
   3 seconds a refusal can take (`KEEPALIVE_ANSWER_WAIT_MS`), each with the id in its tail
   (`tailId`). A named refusal is matched by number and id, so what another player sent
-  under the number does not matter. Order for one frame: `genericError(notification,
-  verified, keepalive, player)` first, always; then, **only when the frame verified and
-  named a player**, either the not-present report (a heartbeat refused `UNAUTHORIZED` for a
+  under the number does not matter. **The id of a named refusal is read only when the
+  frame verified** (security review, 2026-12-02: anyone who can reach the socket can write
+  any id into an 11-byte datagram). An unverified one goes to `dispatchError`, the
+  three-byte path, which reads no id: `genericError` gets three arguments, `keepalive` is
+  judged by the sequence number, and only `namedRefusalsReceived` says it was 11 bytes.
+  **`player` on `genericError` therefore means "the realtime server signed this", and
+  `null` is the server's word too. Never pass an unverified id to a handler.** The codec
+  (`parseFleetDatagram`) still returns what the frame says, with `verified` beside it, and
+  the shared fixture's alone cases say so. Order for one verified frame:
+  `genericError(notification, true, keepalive, player)` first; then, **when it named a
+  player**, either the not-present report (a heartbeat refused `UNAUTHORIZED` for a
   row the table holds, when every one of that player's messages under the number was a
   heartbeat for one actor and place: `keepaliveRefused(..., named = true)` skips the
   `previousAt` rule) or `sendRefused(FleetSendRefused)`. Id 0 is the session's own
@@ -104,6 +112,15 @@ the name when there is one.
   other state, named or not.** Do not make the session carry again or release on one: a
   carry takes the player from another session, and most causes of `UNAUTHORIZED` are not
   about the carry.
+- **The send records are bounded twice** (security review): by time (3 seconds, pruned as
+  a number is used again) and by a cap for each number, `sendRecordsPerSequence`: what a
+  session whose players all send at the platform's budget can reach in those 3 seconds
+  (`maxPlayers` x (1,000 + 500 x 3) / 256, and 4 for the session's own messages; 2,508 for
+  256 players). Past it the OLDEST record goes and `sendRecordsDropped` counts it. The
+  newest record is never dropped, so the three-byte path is untouched; a named refusal of
+  a dropped send still names its player and is not known to be a heartbeat's. If the
+  platform's budget changes, change `PLAYER_MESSAGES_PER_SECOND` and
+  `PLAYER_MESSAGE_BURST` with it.
 - **A 3-byte refusal is handled as 18.43.0 handled it**, with the bits on or off:
   `dispatchError` is the old function, `genericError` is called with three arguments, and
   nothing reaches `sendRefused`. **CrowdyCPP differs here:** its `sendRefused` also fires
@@ -136,8 +153,9 @@ the name when there is one.
 - **CrowdyCPP and CrowdyPy mirror:** the two bits and their defaults and switches; type 61;
   the 3-or-11 rule and the 10-byte rule; the fixture file, byte for byte; `sendRefused` by
   name (CrowdyCPP's already exists and gains the named path); the fourth piece of
-  `genericError`; the not-present report without the sequence rule for a named refusal;
-  `playerChanged`; the six counters.
+  `genericError`, for a verified refusal only; the not-present report without the sequence
+  rule for a named refusal; `playerChanged`; the seven counters; a bound on what is kept
+  for each sequence number.
 
 **The second half: what Application API v2.97.0 and ck-exec 0.28.0 add.**
 
@@ -259,9 +277,15 @@ the name when there is one.
   and `calls`; the instances filter, the new fields and `heldBack`; `startFailed` (the
   prefix at the start, status `Unavailable`) and no resend for it; the same floor table;
   no redirect followed with the bearer; no token in a logged client.
-- **To publish:** open the pull request into `dev` with the security review in its body
-  (a wire format, `src/session.ts`, the transport), merge it, and tag the merge commit
-  `dev/v18.44.0`. Application API v2.97.0 is on dev, so the tag can follow the merge.
+- **The security review of the whole branch (2026-12-02, at b8916d4)** found no critical,
+  high or medium issue, and two lows, both fixed after it: an unverified 11-byte refusal
+  passed its id to `genericError`, and the send records were pruned by time alone (the two
+  bullets of the first half that say "security review"). Recorded and not changed: an
+  answer such as `AppTokenResponse` is plain data, so logging a whole answer logs its
+  token and pass; a caller's own `fetch` that follows redirects would carry the bearer.
+- **To publish:** the pull request onto `dev` (opened 2026-12-02, with the review in its
+  body) is merged by its owner, and the merge commit tagged `dev/v18.44.0`. Application
+  API v2.97.0 is on dev, so the tag can follow the merge.
   **Test and prod: after their Application API is v2.97.0** for the four developer calls
   (Studio has its own documents and is not affected); the run-time calls work on v2.96.0.
 

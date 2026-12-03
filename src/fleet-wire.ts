@@ -500,6 +500,10 @@ export type FleetInbound =
    * ({@link FleetRefusalFrame}): `named` is true, and `playerGameTokenId` is the carried
    * player the refused message was sent for, or `null` for a message of the session's own.
    * A three-byte refusal and every other notification carry neither field.
+   *
+   * **Read `verified` before `playerGameTokenId`.** This is what the frame says. In a
+   * refusal that did not verify the id is whatever its sender wrote, and anyone who can
+   * reach the socket can send one. `FleetSession` reads the id of a verified refusal only.
    */
   | {
       kind: 'notification';

@@ -1984,12 +1984,14 @@ const fleet = new FleetSession({
   realtime server no longer carries the player in this session.
 - **A refusal of the session's own message** carries id 0: a carry, a release, its
   capabilities, or its own heartbeat. It reaches `genericError` and makes no report.
-- **`genericError` still receives every refusal.** For a named refusal it gets a fourth
-  argument, `player`: the id the refusal names, or `null` for the session's own message.
-  For a 3-byte refusal the session calls it with three arguments, as before.
-- **Only a verified refusal reaches `sendRefused`.** A named refusal that arrives alone has
-  no signature, so anyone who can reach the session's socket could have sent it with any
-  id. It reaches `genericError` with `verified` false. Treat it as a hint.
+- **`genericError` still receives every refusal.** For a named refusal that verified it
+  gets a fourth argument, `player`: the id the refusal names, or `null` for the session's
+  own message. For a 3-byte refusal the session calls it with three arguments, as before.
+- **A refusal that did not verify names no player.** A named refusal that arrives alone
+  has no signature, so anyone who can reach the session's socket could have sent it with
+  any id. The session reads nothing from that id: `genericError` is called with `verified`
+  false and three arguments, exactly as for a 3-byte refusal, and nothing reaches
+  `sendRefused` or `notPresent`. When `player` is given, the realtime server signed it.
 - **The session changes nothing on a refusal.** It carries nobody again and releases
   nobody. Your code decides.
 - **A 3-byte refusal can still arrive from a v0.52.0 server.** The server holds a session's
@@ -1999,9 +2001,16 @@ const fleet = new FleetSession({
 - **To keep 3-byte refusals**, pass `namedRefusals: false` to `FleetSession`, or call
   `fleet.setNamedRefusals(false)`.
 
-`fleet.stats()` counts named refusals in `namedRefusalsReceived`, the reports in
-`sendRefusalsNamed`, the reports for a player the session no longer held in
-`sendRefusalsNotCarried`, and refusals of the session's own messages in `ownSendsRefused`.
+`fleet.stats()` counts named refusals in `namedRefusalsReceived` (verified or not), the
+reports in `sendRefusalsNamed`, the reports for a player the session no longer held in
+`sendRefusalsNotCarried`, and verified refusals of the session's own messages in
+`ownSendsRefused`.
+
+To match a named refusal to the message it refuses, the session keeps a record of each send
+for 3 seconds. It keeps no more for one sequence number than a session whose players all
+send at their budget can reach, so its memory is bounded whatever your send rate. Past
+that, the oldest records go and `sendRecordsDropped` counts them: a refusal of such a send
+still names its player, and is no longer known to be a heartbeat's.
 
 ### A notice tells you when a carried player changed
 

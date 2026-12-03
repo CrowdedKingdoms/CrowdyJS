@@ -169,7 +169,7 @@ test(
               where: `app ${n.appId} chunk (${n.chunkX}, ${n.chunkY}, ${n.chunkZ}) distance ${n.distance}`,
             }),
           text: (n, players) => seen.texts.push({ uuid: n.uuid, text: n.text, players }),
-          // `player` is given only for a refusal in its named form (realtime servers v0.52.0).
+          // `player` is given only for a named refusal that verified (realtime servers v0.52.0).
           genericError: (n, verified, _heartbeat, player) =>
             seen.errors.push({ seq: n.sequenceNumber, code: n.errorCode, verified, player }),
           sendRefused: (r) => seen.refused.push(r),
@@ -550,20 +550,22 @@ test(
             (raw ? `; the last datagram that began with 3 was ${raw.length} bytes${raw.hex ? ` (${raw.hex})` : ''}` : '; it arrived inside a bundle'),
         );
         // Realtime servers from v0.52.0 name the player in the refusal: the id X wrote in the
-        // message's tail, which is a player X does not carry. An earlier server, and any
-        // server before the session's capabilities arrive, sends three bytes and names nobody.
+        // message's tail, which is a player X does not carry. The session passes the name on
+        // only when the refusal verified. An earlier server, and any server before the
+        // session's capabilities arrive, sends three bytes and names nobody.
         if (answer().player !== undefined) {
+          assert.equal(answer().verified, true, 'a player is named only by a refusal that verified');
           assert.equal(answer().player, String(players[2].gameTokenId), 'the refusal names the player the message was for');
-          if (answer().verified) {
-            const named = x.seen.refused.find((r) => r.sequence === seq);
-            assert.ok(named, 'a verified named refusal reaches sendRefused');
-            assert.equal(named.playerGameTokenId, String(players[2].gameTokenId));
-            assert.equal(named.code, 'UNAUTHORIZED');
-            assert.equal(named.carried, false, 'X does not carry that player');
-          }
-          note('the refusal named its player (11 bytes: realtime servers v0.52.0 or later)');
+          const named = x.seen.refused.find((r) => r.sequence === seq);
+          assert.ok(named, 'a verified named refusal reaches sendRefused');
+          assert.equal(named.playerGameTokenId, String(players[2].gameTokenId));
+          assert.equal(named.code, 'UNAUTHORIZED');
+          assert.equal(named.carried, false, 'X does not carry that player');
+          note('the refusal named its player (11 bytes, verified: realtime servers v0.52.0 or later)');
         } else {
-          note('the refusal named no player (3 bytes: realtime servers before v0.52.0)');
+          note(
+            `the refusal named no player: ${x.fleet.stats().namedRefusalsReceived > 0 ? '11 bytes that did not verify' : '3 bytes (realtime servers before v0.52.0, or the capabilities had not arrived)'}`,
+          );
         }
         // The forged update reached nobody, and the session was not harmed by sending it.
         await sleep(500);

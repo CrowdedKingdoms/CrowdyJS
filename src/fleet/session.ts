@@ -262,6 +262,15 @@ export const NOT_PRESENT_IDLE_MS = 30_000;
 const MAX_NOT_PRESENT_REPORTS = 4_096;
 
 /**
+ * A carried player's message budget on the platform: this many a second, with bursts to
+ * {@link PLAYER_MESSAGE_BURST}. A message past it is dropped there without a refusal.
+ */
+const PLAYER_MESSAGES_PER_SECOND = 500;
+const PLAYER_MESSAGE_BURST = 1_000;
+/** Room in each sequence number's records for the session's own messages (carries, capabilities, heartbeats). */
+const OWN_SEND_RECORDS = 4;
+
+/**
  * A carried player's keepalive was answered `UNAUTHORIZED`: the player's actor is not present
  * at `chunk` (realtime servers v0.51.0). From v0.51.0 a keepalive is accepted only where the
  * player's actor update would be, so where the player has no access every keepalive is
@@ -345,14 +354,20 @@ export interface FleetHandlers {
    * way, every few seconds. The session reports that once, through {@link notPresent}; a
    * handler that reads every refusal can tell the repeats by this.
    *
-   * `player` is given only for a refusal in its named form (realtime servers v0.52.0, to a
-   * session that asked for it: {@link FleetSessionConfig.namedRefusals}): the game token id
-   * the refused message named, a player's, or `null` for a message the session sent under
-   * its own id (a carry, a release, its capabilities, its own heartbeat). For a three-byte
-   * refusal the handler is called with three arguments, as before. With a name, `keepalive`
-   * is true when every message sent for that player under that sequence number in the last
-   * {@link KEEPALIVE_ANSWER_WAIT_MS} was a heartbeat. A named refusal that verified also
-   * reaches {@link sendRefused} or {@link notPresent}, after this handler.
+   * `player` is given only for a refusal in its named form that verified (realtime servers
+   * v0.52.0, to a session that asked for it: {@link FleetSessionConfig.namedRefusals}): the
+   * game token id the refused message named, a player's, or `null` for a message the
+   * session sent under its own id (a carry, a release, its capabilities, its own
+   * heartbeat). With a name, `keepalive` is true when every message sent for that player
+   * under that sequence number in the last {@link KEEPALIVE_ANSWER_WAIT_MS} was a
+   * heartbeat. Such a refusal also reaches {@link sendRefused} or {@link notPresent}, after
+   * this handler.
+   *
+   * **A refusal that did not verify never names a player.** Anyone who can send a datagram
+   * to the session's socket can write any id into an 11-byte refusal, so the session reads
+   * nothing from that id: the handler is called with three arguments, exactly as for a
+   * three-byte refusal with the same sequence number and code. When `player` is given, the
+   * realtime server signed it.
    */
   genericError?(
     notification: Notified<'genericError'>,
@@ -368,7 +383,8 @@ export interface FleetHandlers {
    * it could make is the sign that the realtime server no longer counts the player as
    * carried here when `FLEET_RELEASED` was lost. Not called for: a three-byte refusal (an
    * older server, the bit off, or the moment before the session's capabilities arrive); a
-   * refusal that did not verify; a refusal of the session's own message; a heartbeat
+   * refusal that did not verify, whose id is read by nothing; a refusal of the session's
+   * own message; a heartbeat
    * refused `UNAUTHORIZED` for a player the session holds, which `notPresent` reports once
    * ({@link FleetSendRefused.heartbeat} has the one exception). The session changes no
    * carry on it.
@@ -583,12 +599,21 @@ export interface FleetSessionStats {
   sendRefusalsNamed: number;
   /** Of `sendRefusalsNamed`, those that named a player this session's table did not hold. */
   sendRefusalsNotCarried: number;
-  /** Named refusals of a message the session sent under its own id, verified or not. */
+  /** Verified named refusals of a message the session sent under its own id (id 0). */
   ownSendsRefused: number;
   /** `FLEET_PLAYER_CHANGED` notices that verified. */
   playerNoticesReceived: number;
   /** Of `playerNoticesReceived`, those that named a player this session's table did not hold: not delivered. */
   playerNoticesIgnored: number;
+  /**
+   * Records of what was sent under a sequence number that were dropped before a refusal of
+   * them could no longer arrive, because the number held as many as it may. The session
+   * keeps a record of each send for 3 seconds, to match a named refusal to it, and never
+   * more for one sequence number than a session whose players all send at their budget
+   * can reach. Anything but 0 means sends past that budget. A refusal of a send whose
+   * record was dropped still names its player; it is then not known to be a heartbeat's.
+   */
+  sendRecordsDropped: number;
 }
 
 /**
@@ -895,6 +920,7 @@ export class FleetSession {
     ownSendsRefused: 0,
     playerNoticesReceived: 0,
     playerNoticesIgnored: 0,
+    sendRecordsDropped: 0,
   };
 
   constructor(config: FleetSessionConfig) {
@@ -1652,8 +1678,28 @@ export class FleetSession {
     const under = this.sentUnder[seq];
     const previousAt = under.at(-1)?.at ?? null;
     while (under.length > 0 && now - under[0].at > KEEPALIVE_ANSWER_WAIT_MS) under.shift();
+    // Bounded whatever the caller's send rate: the oldest records go first, and are counted.
+    const most = this.sendRecordsPerSequence;
+    while (under.length >= most) {
+      under.shift();
+      this.counters.sendRecordsDropped += 1;
+    }
     under.push({ at: now, previousAt, keepalive: null, tailId: null });
     return seq;
+  }
+
+  /**
+   * The most send records one sequence number holds. Within the 3 seconds a record is kept,
+   * a player inside the platform's budget sends at most the burst and 3 seconds of the
+   * rate, and the 256 numbers are used in turn, so a session whose players all send at
+   * their budget never reaches this. Sends past the budget are dropped by the platform
+   * anyway; here their oldest records are.
+   */
+  private get sendRecordsPerSequence(): number {
+    const max = this.grant.maxPlayers;
+    const players = typeof max === 'number' && max > 0 ? Math.min(max, FLEET_MAX_PLAYERS_CEILING) : FLEET_MAX_PLAYERS_CEILING;
+    const inWindow = players * (PLAYER_MESSAGE_BURST + (PLAYER_MESSAGES_PER_SECOND * KEEPALIVE_ANSWER_WAIT_MS) / 1_000);
+    return Math.ceil(inWindow / 256) + OWN_SEND_RECORDS;
   }
 
   /** The last message sent under a sequence number on this connection, if any was. */
@@ -1988,7 +2034,11 @@ export class FleetSession {
           // A refusal of one send changes no state here, whatever its code. TOKEN_EXPIRED is
           // about the token of the player the send named, and FLEET_RELEASED follows it; the
           // signed word that the session's own token expired is COMMAND_SESSION_RELEASED.
-          if (message.named) this.dispatchNamedError(message.notification, message.verified, message.playerGameTokenId ?? null);
+          if (message.named) this.counters.namedRefusalsReceived += 1;
+          // The id of a named refusal is read only when the realtime server signed it. One
+          // that did not verify is handled as the three bytes it starts with: anyone who can
+          // reach the socket could have written any id after them.
+          if (message.named && message.verified) this.dispatchNamedError(message.notification, message.playerGameTokenId ?? null);
           else this.dispatchError(message.notification, message.verified);
           return;
         }
@@ -2197,20 +2247,21 @@ export class FleetSession {
   }
 
   /**
-   * A refusal in its named form (realtime servers v0.52.0): it carries the game token id the
-   * refused message had in its tail, `player`, or null for a message of the session's own.
-   * The name replaces the guess a three-byte refusal needs: the refused message is one this
-   * session sent under that sequence number with that id, whatever else used the number.
-   * Like every refusal it changes no state of the session. One that verified is reported
+   * A VERIFIED refusal in its named form (realtime servers v0.52.0): it carries the game
+   * token id the refused message had in its tail, `player`, or null for a message of the
+   * session's own. The name replaces the guess a three-byte refusal needs: the refused
+   * message is one this session sent under that sequence number with that id, whatever else
+   * used the number. Like every refusal it changes no state of the session. It is reported
    * for its player: a heartbeat refused `UNAUTHORIZED` makes or keeps the one not-present
    * report, and anything else reaches `sendRefused`.
+   *
+   * Only a refusal inside a bundle the session verified comes here. An unverified one, of
+   * either length, goes to {@link dispatchError}, which reads no id.
    */
-  private dispatchNamedError(notification: Notified<'genericError'>, verified: boolean, player: string | null): void {
+  private dispatchNamedError(notification: Notified<'genericError'>, player: string | null): void {
     const unauthorized = (notification.errorCode as string) === 'UNAUTHORIZED';
     this.counters.errorsReceived += 1;
-    this.counters.namedRefusalsReceived += 1;
     if (unauthorized) this.counters.unauthorizedReceived += 1;
-    if (!verified) this.counters.unverifiedErrorsReceived += 1;
     if (player === null) this.counters.ownSendsRefused += 1;
     const now = this.now();
     const sequence = notification.sequenceNumber & 0xff;
@@ -2221,10 +2272,9 @@ export class FleetSession {
     );
     const heartbeat = sends.length > 0 && sends.every((sent) => sent.keepalive !== null);
     if (heartbeat && unauthorized) this.counters.keepalivesRefused += 1;
-    this.call(() => this.handlers.genericError?.(notification, verified, heartbeat, player));
-    // Only what the realtime server signed names a player to the game: an unsigned frame
-    // could carry any id. The session's own refused message has no player to report.
-    if (!verified || player === null) return;
+    this.call(() => this.handlers.genericError?.(notification, true, heartbeat, player));
+    // The session's own refused message has no player to report.
+    if (player === null) return;
     const row = this.rowOf(player);
     if (heartbeat && unauthorized && row) {
       // Told once for the player, the actor and the place, by notPresent. It needs to be

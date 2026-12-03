@@ -159,13 +159,15 @@ servers are older, nothing changes. As of December 2, 2026, v0.52.0 is on no tie
    `{ playerGameTokenId, userId, sequence, code, carried, heartbeat }`. The name comes from
    the refusal, so a session that sends more than about 85 messages a second now learns
    which player a refusal is for.
-3. **`genericError` gets a fourth argument for a named refusal.** `player` is the id the
-   refusal names, or `null` when the refused message was the session's own. For a 3-byte
-   refusal the handler is called with three arguments, as in 18.43.0. A handler written
+3. **`genericError` gets a fourth argument for a named refusal that verified.** `player` is
+   the id the refusal names, or `null` when the refused message was the session's own. A
+   refusal that did not verify never names a player: its id is whatever its sender wrote,
+   so the handler is called with three arguments, exactly as for a 3-byte refusal, and
+   as in 18.43.0. When `player` is given, the realtime server signed it. A handler written
    for 18.43.0 keeps working: it receives every refusal it received before, with the same
    notification and the same `verified`. Its third argument, `keepalive`, is judged for a
-   named refusal from the named player's own messages under that sequence number, so it is
-   right for a busy session where the 3-byte rule could not tell.
+   verified named refusal from the named player's own messages under that sequence number,
+   so it is right for a busy session where the 3-byte rule could not tell.
 4. **A refused heartbeat is reported without the sequence-number rule.** With a named
    refusal, `notPresent` fires for the player, the actor, and the place even when other
    messages used the same sequence number in the last 3 seconds. It still fires once. A
@@ -181,7 +183,7 @@ servers are older, nothing changes. As of December 2, 2026, v0.52.0 is on no tie
    which no handler of yours hears; your `genericError` handler receives the same refusals;
    and `notPresent` can fire, and `keepalivesRefused` can count, for a busy session where
    they could not before. The 8 more bytes of each refusal and each notice are data out.
-   `fleet.stats()` gains six counters.
+   `fleet.stats()` gains seven counters.
 7. **A refusal of another length is malformed.** The session reads a refusal of 3 or 11
    bytes. Until 18.43.0 it read the first 3 bytes of a longer one. No realtime server sends
    another length.
@@ -201,8 +203,9 @@ New exports, from the root entry and from `@crowdedkingdoms/crowdyjs/fleet`:
 and `FleetPlayerChangedFrame`. From `@crowdedkingdoms/crowdyjs/fleet` alone: the types
 `FleetSendRefused` and `FleetPlayerChanged`. `WireMessageType` gains `FLEET_PLAYER_CHANGED`
 (61), and `FleetSessionStats` gains `namedRefusalsReceived`, `sendRefusalsNamed`,
-`sendRefusalsNotCarried`, `ownSendsRefused`, `playerNoticesReceived`, and
-`playerNoticesIgnored`.
+`sendRefusalsNotCarried`, `ownSendsRefused`, `playerNoticesReceived`,
+`playerNoticesIgnored`, and `sendRecordsDropped` (send records dropped past the cap that
+bounds the session's memory; 0 for a session whose players send within their budget).
 
 ### Application API v2.97.0 and ck-exec 0.28.0
 
