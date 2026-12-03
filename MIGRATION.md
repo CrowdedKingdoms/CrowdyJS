@@ -120,13 +120,32 @@ super-admin's session). There is no SDK replacement.
 `dev`'s SDL after #417 merged (`npm run schema:sync:paths -- --schema <that schema.gql>`, then
 `npm run codegen`).
 
-## 18.44.0 (draft)
+## 18.44.0: a game server hears what changed, and four developer calls need Application API v2.97.0
 
-This section is a draft: 18.44.0 is not released, and more will join it. What follows is the
-part for an organization's game servers (`FleetSession`). It needs realtime servers v0.52.0
-for the two new forms. On a tier whose realtime servers are older, nothing changes. As of
-December 2, 2026, v0.52.0 is on no tier. Nothing was removed and no call changed its
-arguments.
+18.44.0 wraps three server releases: realtime servers v0.52.0, Application API v2.97.0, and
+hub servers on ck-exec 0.28.0. Nothing was removed and no call changed its arguments.
+
+**Check these four calls before you upgrade.** From 18.44.0 they select a field that
+Application API v2.97.0 added, so against an older API they fail with HTTP 400
+(`CrowdyHttpError`) before anything runs:
+
+| Call | New in its answer | Needed before 18.44.0 |
+| --- | --- | --- |
+| `voxels.count` | `newestCreatedAt` | v2.95.0 |
+| `usage.appGraphqlOperations` | each row's `calls`; the argument `to` | v2.85.0 |
+| `exec.instances` | the filter, and the held-back and fuel fields | v2.85.0 |
+| `exec.status` | `heldBack` | v2.85.0 |
+
+They are developer tooling. On December 2, 2026, Application API v2.97.0 is on the dev tier,
+and the test tier and production run v2.96.0: against those two, keep 18.43.0 for a tool
+that makes one of these calls, or wait for v2.97.0. Every call a game or a game server
+makes at run time that 18.43.0 had needs what it needed, `voxels.listByDistance` included
+(item 10).
+
+### Game servers: named refusals and player notices (realtime servers v0.52.0)
+
+This part needs realtime servers v0.52.0 for the two new forms. On a tier whose realtime
+servers are older, nothing changes. As of December 2, 2026, v0.52.0 is on no tier.
 
 1. **A fleet session asks for two more things by default.** Its capabilities carry two new
    bits: `ClientCapability.FLEET_NAMED_REFUSAL` (16) and
@@ -184,6 +203,86 @@ and `FleetPlayerChangedFrame`. From `@crowdedkingdoms/crowdyjs/fleet` alone: the
 (61), and `FleetSessionStats` gains `namedRefusalsReceived`, `sendRefusalsNamed`,
 `sendRefusalsNotCarried`, `ownSendsRefused`, `playerNoticesReceived`, and
 `playerNoticesIgnored`.
+
+### Application API v2.97.0 and ck-exec 0.28.0
+
+9. **`fleetSessions.playerChanges({ appId, userIds, since? })` answers when your players
+   last changed.** For up to 1,000 players of one app (`PLAYER_CHANGES_MAX_USER_IDS`), it
+   answers when each player's teams and channels, contacts and blocks, communication
+   settings, and app state last changed, and `asOf`, the `since` of your next call. Call it
+   every few seconds for the players a server carries, and read a thing again only when its
+   time differs from the one you hold. It takes an org token with the scope `fleet:session`
+   or an organization admin's session, and needs Application API v2.97.0.
+   **`fleetSessions.readPlayer({ appId, token, what? })`** reads one player's teams,
+   channels, contacts, blocks, and app state as one HTTP request, sent with that player's
+   app token while your client keeps its org token. It takes a `playerChanged` notice's
+   `what` as it is, and needs no newer Application API than the single reads.
+10. **`voxels.listByDistance` answers `completeThrough`.** Pass it as the next read's
+    `since`, with no margin of your own. The return type is now `VoxelUpdatesByDistance`,
+    whose `completeThrough` is a string, or `null` from an Application API before v2.97.0.
+    Against such an API the client asks again once without the field and remembers for its
+    lifetime, so the read keeps working: there, keep passing the newest `createdAt` you
+    have read, less a few seconds. Code that passed its own margin keeps working on both.
+11. **`voxels.count` answers `newestCreatedAt`,** the newest `createdAt` among the edits it
+    counted, or `null` when none match. It needs Application API v2.97.0 now.
+12. **A voxel write can be refused `PLATFORM_BUSY`.** From Application API v2.97.0,
+    `voxels.update`, `chunks.update`, and an applied `voxels.rollback` are refused when the
+    write could not be recorded within 5 seconds, and nothing is written.
+    `platformBusyOf(err)` reads it, as it reads every `PLATFORM_BUSY`. Send the write again
+    after the wait it names. If your code treated every error of a voxel write as final,
+    add this case.
+13. **`usage.orgTokenOperations(orgId, { from, to?, orgTokenId?, appId?, perMinute? })`
+    answers what your servers called with your org tokens,** by operation, with the calls
+    and the errors. It takes a person's session with `view_usage` and needs Application
+    API v2.97.0. **`usage.appGraphqlOperations` takes a fifth argument, `to`,** and each
+    row has `calls`: read `calls` for the number of calls, since `totalOps` counts each
+    call twice. It needs Application API v2.97.0 now.
+14. **`exec.instances(appId, { heldBack?, nodeType?, key? })` filters, and each instance
+    says more.** `heldBackSince`, `startFailures`, `nextStartAt`, `erasuresWaiting`,
+    `lastStartFuel`, `lastStartFuelLimit`, `lastSnapshotFuel`, `lastSnapshotBytes`, and
+    `fuelPerCall` are new, and null from hub servers before ck-exec 0.28.0.
+    **`exec.status(appId).heldBack`** says how many instances are held back, with the first
+    ten. Both calls need Application API v2.97.0 now. `exec.activateVersion` and
+    `exec.setEnabled` answer a status without `heldBack` and need what they needed.
+15. **`CrowdyExecError.startFailed`.** A call to a hub whose own start failed is answered
+    `Unavailable` with a message that starts `START_FAILED: ` (ck-exec 0.28.0;
+    `EXEC_START_FAILED`). Calling again at once does not help: the platform holds the hub
+    back. If your code retries every `Unavailable`, or every `retryable` error, exclude
+    this one. The Game Kit's runtime, which sends a call with an action id again after an
+    `Unavailable`, no longer does for it.
+
+### For every client
+
+16. **A request that carries your token follows no redirect.** Every GraphQL request is
+    sent with `redirect: 'manual'`, and a redirect answer is a `CrowdyHttpError` with the
+    redirect's status (0 in a browser). Until 18.43.0 the `fetch` in use decided: the
+    platform's own followed a redirect, dropped the `Authorization` header when it left the
+    origin, and sent the request's body there on a 307 or 308. The Application API never
+    answers a GraphQL request with a redirect, so a working setup sees no change. A client
+    whose URL redirects (`http://` to `https://`, for example) now gets this error: give it
+    the final URL. **If you pass your own `fetch`, it must honor `redirect: 'manual'` or
+    never follow a redirect to another origin.**
+17. **Logging a client does not print its token.** `console.log(client)`,
+    `JSON.stringify(client)`, and the same for any sub-client used to include the Bearer
+    token the client held, an org token on a game server among them. They now show
+    `{ hasToken: true }` for the session. `client.session.getToken()` reads the token, as
+    before. Code that read the private `token` property of `client.session` gets
+    `undefined`: call `getToken()`. A binary relay and a hub connection (`ExecConnection`)
+    show a summary too, as `FleetSession` does.
+18. **`GraphQLRequestOptions.bearer`.** `client.graphql.request(document, variables,
+    { bearer })` sends one request with a token other than the client's own, which stays as
+    it is. `fleetSessions.readPlayer` uses it.
+
+The README's
+[Keep your copy of each player current with one read every few seconds](README.md#keep-your-copy-of-each-player-current-with-one-read-every-few-seconds),
+[See what your servers call with your org tokens](README.md#see-what-your-servers-call-with-your-org-tokens),
+and [What 18.44.0 needs](README.md#what-18440-needs) have the examples and the rules.
+
+New exports from the root entry: `PLAYER_CHANGES_MAX_USER_IDS`, `EXEC_START_FAILED`, and
+the types `PlayerChanges`, `PlayerChange`, `FleetPlayerRead`, `FleetPlayerReadSelection`,
+`VoxelUpdatesByDistance`, `OrgTokenOperations`, `OrgTokenOperationRow`,
+`OrgTokenOperationsOptions`, `ExecInstancesFilter`, and `ExecHeldBack`. `SessionStore`,
+`ExecConnection`, and the binary relay gain `toJSON()`.
 
 ## 18.43.0: the player pass
 

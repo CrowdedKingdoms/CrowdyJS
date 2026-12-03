@@ -4,7 +4,7 @@ CrowdyJS is the browser-first TypeScript SDK for **Crowded Kingdoms**. It wraps
 **one GraphQL API** (management and game surfaces) and the UDP replication
 service (via that API's GraphQL UDP proxy).
 
-**Current package:** `package.json` is **18.43.0** (18.0.0 was published only as
+**Current package:** `package.json` is **18.44.0** (18.0.0 was published only as
 `18.0.0-dev.1`; 18.0.1 is the first 18.x meant to leave dev). Whether that is *published* is
 not answerable from this page, and the paragraph this replaces proved it: it read
 "nothing is published at that number yet" for a day after 15.1.0 shipped.
@@ -30,16 +30,30 @@ directly. So, before adding a wrapper:
   moved: a change after `dev/vX.Y.Z` shipped is a new version (operator, 2026-09-28). The per-release default origin
   (`src/default-origin.ts`) is unaffected: the operator chose to keep it.
 
-**18.44.0, in progress: a fleet session's refusal names its player, and a notice says a
-carried player changed (2026-12-02, branch `feat/fleet-named-refusals-and-notices`; the
-Minecraft mod's MC-36 and MC-37).** This is the first part of 18.44.0. **The version is
-still 18.43.0 and there is no release entry:** schema additions of the Application API's
-next release join this branch before the release pass, which bumps the version, writes the
-README's compatibility row and turns MIGRATION.md's "18.44.0 (draft)" into the release's
-section. It needs realtime servers v0.52.0 for the two new forms, which were on no tier
-when this was built; on an older server nothing changes. The wire is the realtime servers'
-contract for v0.52.0 (`WIRE-v0.52.md` in the workspace's `worktrees/mc-next/`): the only
-description of the servers this was built from.
+**18.44.0: a game server hears what changed about its players, in two halves (2026-12-02,
+branch `feat/fleet-named-refusals-and-notices`; the Minecraft mod's MC-36, MC-37, MC-40,
+MC-41, MC-45 and MC-46).** It wraps three server releases, and each part works when its
+server is there:
+
+| Part | Needs | On that date |
+|---|---|---|
+| Named refusals and player notices (the first half, below) | realtime servers v0.52.0 | on no tier |
+| `playerChanges`, `orgTokenOperations`, `completeThrough`, `newestCreatedAt`, `calls`, the held-back reads | Application API v2.97.0 | on dev; test and prod run v2.96.0 |
+| The held-back fields' values, and `START_FAILED: ` | hub servers on ck-exec 0.28.0 | on dev |
+
+`schema.gql` is the Application API repository's at `dev/v2.97.0` (2cddf757), taken with
+`git show dev/v2.97.0:schema.gql` into a file and `npm run schema:sync:paths -- --schema
+<file>`, then `npm run codegen`. **The second half is after the first, below: read "The
+floor" there before you add a field to an existing document.**
+
+**The first half: named refusals and player notices.** It needs realtime servers v0.52.0
+for the two new forms; on an older server nothing changes. The wire is the realtime
+servers' contract for v0.52.0 (`WIRE-v0.52.md` in the workspace's `worktrees/mc-next/`): the
+only description of the servers this was built from. **Two answers from Michael
+(2026-12-02):** the extra bytes of a named refusal and the notices are data out, as every
+datagram a session is sent; and CrowdyJS's `sendRefused` stays as built (it never fires for
+a three-byte refusal), while CrowdyCPP keeps its sequence guess for three bytes and uses
+the name when there is one.
 
 - **The wire** (`src/binary-wire.ts`, `src/fleet-wire.ts`): `ClientCapability.FLEET_NAMED_REFUSAL`
   (16) and `FLEET_PLAYER_NOTICES` (32), `WireMessageType.FLEET_PLAYER_CHANGED` (**61**; 54
@@ -124,9 +138,132 @@ description of the servers this was built from.
   name (CrowdyCPP's already exists and gains the named path); the fourth piece of
   `genericError`; the not-present report without the sequence rule for a named refusal;
   `playerChanged`; the six counters.
-- **To finish 18.44.0:** the follow-up's schema additions on this branch (`schema.gql` was
-  not synced here), then the release pass above, and the security review in the pull
-  request's body (a wire format changed).
+
+**The second half: what Application API v2.97.0 and ck-exec 0.28.0 add.**
+
+- **`fleetSessions.playerChanges({ appId, userIds, since? })`** wraps `playerChanges`
+  (MC-37, the read): an org token with `fleet:session`, or an admin's session with
+  `manage_players`, so it uses `assertOrganizationServerForOrgToken` as `list` and `close`
+  do. More than 1,000 ids is refused locally with the count and no id
+  (`PLAYER_CHANGES_MAX_USER_IDS`, as `MANAGED_PLAYERS_DELETE_MAX`). `since` is written only
+  when given. It is a game server's run-time call and it is new: against v2.96.0 it fails
+  (HTTP 400), and its doc says to keep the periodic re-read there.
+- **`fleetSessions.readPlayer({ appId, token, what? })`** is the helper the mod asked for:
+  `myTeams`, `myChannels`, `myContacts`, `myBlocks`, `userAppState` and, with `comm: true`,
+  `myCommSettings`, as ONE document (`FleetPlayerRead.graphql`, each field behind
+  `@include`), sent with the PLAYER's token. `what` has the notice's names (`groups`,
+  `contacts`, `comm`, `appState`), so `playerChanged`'s `what` is passed as it is; only a
+  key that is `true` reads. Its selections are copies of the single documents', and a test
+  holds them equal: **change `MyTeams.graphql` and this one together.** It raises no floor.
+- **`GraphQLRequestOptions.bearer`** is how that request carries another token: the
+  transport sends it in place of the client's own, for that request alone, and the session
+  is untouched (`bearer()` still answers the client's). It is not a second way to sign in:
+  nothing is stored. A token given where a player's belongs is described in the error and
+  never shown (the 18.40.1 rule). The first design was a second client for each player;
+  one option on a request is smaller and shares the endpoint, the cookie and the
+  re-discovery.
+- **The floor, and the one rule that came out of it (Michael, 2026-12-02): a call a game or
+  a game server makes at run time must not break against the tier's older API for a field
+  it may not need. Developer tooling may simply need the new API.** A GraphQL server
+  validates the whole document first, so one unknown field refuses the request: **HTTP 400**
+  with `GRAPHQL_VALIDATION_FAILED` and `Cannot query field "x" on type "T".` in the body,
+  which the transport throws as `CrowdyHttpError` (measured with the Apollo Server the API
+  pins over the schema of `dev/v2.96.0`). Seven documents name something of v2.97.0, and a
+  test holds the list exact by validating every document against a v2.96.0 schema
+  (`application-api-v2-97.test.mjs`, "what needs Application API v2.97.0"):
+
+  | Call | Kind | Decision |
+  |---|---|---|
+  | `voxels.listByDistance` (`completeThrough`) | run time (games, `ChunkStore.catchUp`) | selected by default, **with a fallback** |
+  | `fleetSessions.playerChanges` | run time, new | needs v2.97.0 |
+  | `usage.orgTokenOperations` | tooling, new | needs v2.97.0 |
+  | `voxels.count` (`newestCreatedAt`) | tooling | needs v2.97.0 |
+  | `usage.appGraphqlOperations` (`calls`, `to`) | tooling | needs v2.97.0 |
+  | `exec.instances` (filter, new fields) | tooling | needs v2.97.0 |
+  | `exec.status` (`heldBack`) | tooling | needs v2.97.0 |
+
+  `exec.activateVersion` and `exec.setEnabled` share `ExecAppStatusFields`, so `heldBack`
+  is selected in the `ExecAppStatus` query alone and not in the fragment: a rollback and
+  the kill switch keep their floor. `appSummary`'s rows do not select `calls` for the same
+  reason.
+- **The fallback** (`src/schema-floor.ts`, internal, not exported): `listByDistance` asks
+  with the field; on a refusal that is ONLY `Cannot query field "completeThrough" on type
+  "VoxelUpdatesByDistanceResponse".` (every entry, with the validation code; a 400's JSON
+  body or a 200's errors) it asks again once without the field and asks without it for the
+  rest of that `VoxelsAPI`'s life. `completeThrough` is then `null`, never absent
+  (`VoxelUpdatesByDistance`). The older document is the generated one with the field taken
+  out (`withoutField`), so the operation keeps its name in the usage counts. An API rolled
+  back behind a running client is followed too. **It does not ask again later:** a game
+  server that outlives an API upgrade gets `completeThrough` after a restart. That is the
+  simple form; a timed re-probe is the next step if it matters. Use `schema-floor.ts`
+  for the next field a run-time call gains, and add the document to the test's list.
+- **Stored edits.** The `since` rule in the README and the doc comment is the schema's:
+  read once without `since`, then pass `completeThrough`, no margin; every page of one read
+  with the same `since`, keeping the first page's. `ChunkStore.catchUp` still passes its
+  own time (30 s before the connection dropped) and was left alone. **`PLATFORM_BUSY` on a
+  voxel write** (`updateVoxel`, `updateChunk`, an applied rollback) arrives as
+  `extensions.code` with `httpStatus: 503` and `retryAfterMs`, no `blame`: `platformBusyOf`
+  read it already, and `ChunkStore`'s write-back already retries it
+  (`refusedBeforeRunning`). No code changed for it; the docs and a test say so.
+- **Calls by operation (MC-40).** `usage.orgTokenOperations(orgId, { from, to?,
+  orgTokenId?, appId?, perMinute? })` (a person's session, `view_usage`; an org admin's
+  call, so it passes `sdk-audience.test.mjs`), and `appGraphqlOperations` gained a fifth
+  positional argument, `to`, and `calls` on each row.
+- **Hubs that cannot start (MC-45, MC-46).** `exec.instances(appId, { heldBack?,
+  nodeType?, key? })`, the new `ExecInstance` fields, `exec.status().heldBack`
+  (`ExecHeldBack`; `ExecAppStatus.heldBack` is optional in the type because the mutations'
+  answers lack it). **`CrowdyExecError.startFailed`** is true for status `Unavailable` with
+  a message that STARTS `START_FAILED: ` (`EXEC_START_FAILED`), and for nothing else.
+  `retryable` was left true, as for every `Unavailable`. **What retried an `Unavailable`:**
+  `KitRuntime.call` sent a call that carries an action id again after one, within
+  100 to 400 ms, up to `retries` times: it no longer does for `startFailed`.
+  `ExecConnection.replyTo` sends a frame again only when NO reply came (a thrown
+  `Unavailable`: the connection closed, could not be opened or sent on) or after `Moved`; a
+  reply with status `Unavailable` was never sent again there, and the check for
+  `startFailed` in its `catch` cannot fire today (no thrown error carries the code). The
+  reconnect loop, the mirrors' resyncs and `ExecClientHalves` retry on their own clocks and
+  never on a reply's status. Not covered: a hub's own coded refusal `kit:unavailable`
+  (another hub did not answer it), which the kit still sends again with an action id.
+  **ck-exec's shared fixture did not change:** `exec-client-frames.json` is byte for byte
+  ck-exec's `dev` (703cfbd, `dev/v0.28.0`), which has no `START_FAILED` case, so the cases
+  are this repository's own (`exec-start-failed.test.mjs`).
+- **Two findings from CrowdyPy's security review, checked here.** (a) **Logging a client
+  printed its Bearer token:** `console.log(client)`, `JSON.stringify(client)` and the same
+  for every sub-client reached `SessionStore.token`, an org token on a game server among
+  them. No answer has a `toJSON` (they are plain objects), and `FleetSession`'s showed no
+  token, so the documented hooks were clean; the client was not. `SessionStore` now holds
+  the token in a `#private` field with a `toJSON` and an inspect hook that say only
+  `hasToken` (also hiding a caller's `TokenStore`), and `BinaryRelayTransport` (the token's
+  bytes in its signing context, the token in its subprotocol) and `ExecConnection` (the
+  connect token) have the same two hooks. **A class that holds a token gets both hooks.**
+  (b) **The transport followed redirects:** it passed no redirect mode, so the `fetch` in
+  use decided. Measured on Node 20 and 24: the platform's `fetch` follows a 307 or 308 to
+  another origin without `Authorization` and `Cookie` but WITH the POST body (a password at
+  sign-in), keeps the token on a same-origin redirect, and reads the answer as the API's;
+  a caller's own `fetch` may keep the token. Every request that carries a token now sends
+  `redirect: 'manual'` and refuses a redirect answer (`src/no-redirect.ts`: the GraphQL
+  transport, the re-discovery probe, the sticky-cookie request, a grid program's host, the
+  model catalog). A caller's `fetch` must honour it or not follow redirects off the origin
+  (`GraphQLClientConfig.fetch`'s doc, the README). `src/session.ts` is a code owner's
+  file: the pull request carries the security review.
+- **Tests:** `application-api-v2-97.test.mjs` (every wrapper, one HTTP request for
+  `readPlayer`, the fallback against the measured 400 body, the floor list),
+  `exec-start-failed.test.mjs`, `token-safety.test.mjs` (logging, and redirects against two
+  local HTTP servers). `client-surface.test.mjs` lists the new methods. One existing
+  assertion moved with the release: `stored-edits.test.mjs` pinned the count's selection.
+  **No live suite was run** (the rules of this work touched no tier): nothing live has
+  exercised `playerChanges`, `readPlayer`, `completeThrough` or a `START_FAILED` reply.
+- **CrowdyCPP and CrowdyPy mirror from this half:** `playerChanges` with its limit and
+  guard; the one-request read with the player's token; `completeThrough` with the fallback
+  for a run-time read and `null` when absent; `newestCreatedAt`; `orgTokenOperations`, `to`
+  and `calls`; the instances filter, the new fields and `heldBack`; `startFailed` (the
+  prefix at the start, status `Unavailable`) and no resend for it; the same floor table;
+  no redirect followed with the bearer; no token in a logged client.
+- **To publish:** open the pull request into `dev` with the security review in its body
+  (a wire format, `src/session.ts`, the transport), merge it, and tag the merge commit
+  `dev/v18.44.0`. Application API v2.97.0 is on dev, so the tag can follow the merge.
+  **Test and prod: after their Application API is v2.97.0** for the four developer calls
+  (Studio has its own documents and is not affected); the run-time calls work on v2.96.0.
 
 **18.43.0: the player pass (2026-12-02, branch `feat/player-pass`; the Minecraft mod's
 MC-35).** An organization's game server makes hub calls for the players it names (call-as),
