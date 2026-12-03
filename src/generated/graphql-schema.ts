@@ -2570,7 +2570,7 @@ export type CreateOrgTokenInput = {
   label?: InputMaybe<Scalars['String']['input']>;
   /** Organization to mint the token for (BigInt as string). */
   orgId: Scalars['BigInt']['input'];
-  /** What the token may do: 'players:mint' and 'players:manage' (org-managed players), 'fleet:session' (its game servers' fleet sessions and hub connections), in any combination. Omit for a token with no scope, which can do nothing. */
+  /** What the token may do: 'players:mint' and 'players:manage' (org-managed players), 'fleet:session' (its game servers' fleet sessions and hub connections, and their read of when the players they carry last changed, playerChanges), in any combination. Omit for a token with no scope, which can do nothing. */
   scopes?: InputMaybe<Array<Scalars['String']['input']>>;
 };
 
@@ -4059,6 +4059,8 @@ export type ExecAppStatus = {
   disabled: Scalars['Boolean']['output'];
   /** Node types of the active version switched off one by one. A deploy or a rollback that drops a type drops its switch too, so a version that deploys the type again starts it switched on. */
   disabledTypes: Array<Scalars['String']['output']>;
+  /** The app’s instances that are held back because their start failed or they crash in a loop: how many, and the first few with the reason and since when. A count of 0 means none is. Read it at the start of a run: a hub that cannot start is down until its code or its saved state changes, and calling it again does not help. Null from a manager older than ck-exec 0.28. */
+  heldBack: Maybe<ExecHeldBack>;
   /** The instance limit in force: maxInstances, or the manager’s default when that is null. Null from a manager older than ck-exec 0.15. */
   instanceLimit: Maybe<Scalars['Int']['output']>;
   /** Instances of the app placed and not yet stopped in this datacenter now, mods included. Null from a manager older than ck-exec 0.15. */
@@ -4262,13 +4264,49 @@ export type ExecGridClientMod = {
   updatedAt: Scalars['DateTime']['output'];
 };
 
+/** The instances of an app that the platform is holding back because their start failed or they crash in a loop: one read that says whether any hub of the app is down in its own code. */
+export type ExecHeldBack = {
+  __typename?: 'ExecHeldBack';
+  /** How many of the app’s instances are held back now. */
+  count: Scalars['Int']['output'];
+  /** How many deleted players’ erasures wait on a held-back instance. They stay open until the instance starts. */
+  erasuresWaiting: Scalars['Int']['output'];
+  /** Up to ten of them, by node type and key. */
+  instances: Array<ExecHeldBackInstance>;
+};
+
+/** An instance of an app that the platform is holding back, in the summary `execAppStatus` gives. `execInstances(heldBack: true)` lists every one, with what its last start used. */
+export type ExecHeldBackInstance = {
+  __typename?: 'ExecHeldBackInstance';
+  /** The instance id. */
+  instanceId: Scalars['String']['output'];
+  /** Its key; empty for the root hub. */
+  key: Scalars['String']['output'];
+  /** The earliest time its next start is tried. */
+  nextStartAt: Maybe<Scalars['DateTime']['output']>;
+  /** Its node type. */
+  nodeType: Scalars['String']['output'];
+  /** Why it is held back, as `ExecInstance.heldBack` says it. A reason that starts with `START_FAILED: ` is a start that failed in the app’s own code or saved state. */
+  reason: Scalars['String']['output'];
+  /** Since when it has been failing. */
+  since: Scalars['DateTime']['output'];
+  /** How many starts of it have failed in a row in the app’s own code; 0 for a crash loop. */
+  startFailures: Scalars['Int']['output'];
+};
+
 /** An instance the execution manager has placed for an app. */
 export type ExecInstance = {
   __typename?: 'ExecInstance';
   /** Rises each time it is placed; snapshots from an older epoch are refused. */
   epoch: Scalars['Int']['output'];
-  /** Why the manager will not place it right now (a crash loop, a failed start), when it will not. */
+  /** How many deleted players’ erasures wait on this instance: it holds saved state and cannot be asked about them while it is held back, so those erasures stay open until it starts. Null when none waits, and from a manager older than ck-exec 0.28. */
+  erasuresWaiting: Maybe<Scalars['Int']['output']>;
+  /** The fuel one call into this instance has: its node type’s `fuel_per_call` on the version it runs, or on the active version while it is stopped. Null for a node type the active version does not deploy, and from a manager older than ck-exec 0.28. */
+  fuelPerCall: Maybe<Scalars['Float']['output']>;
+  /** Why the platform is holding this instance back, when it is; null when it is not. An instance is held back when its start failed or when it crashed five times in a minute, and no start of it is tried before `nextStartAt`, whatever calls it. A reason that starts with `START_FAILED: ` means the start failed in the app’s own code or saved state (its `spawn` or `load` returned an error, trapped, or ran out of fuel or time, or its module could not be loaded): it stays held back until it has started again, and each failure doubles the wait, from 5 seconds up to an hour by default. Deploying a version that changes the node type, or `execRestartType`, ends the wait at once. Callers of a held-back instance are answered `Unavailable`, with a message that starts with this reason. */
   heldBack: Maybe<Scalars['String']['output']>;
+  /** Since when it has been failing: its first failed start since it last started, or the first crash of the loop. Null when it is not held back, and from a manager older than ck-exec 0.28. */
+  heldBackSince: Maybe<Scalars['DateTime']['output']>;
   /** The execution host it runs on; null while idle. */
   host: Maybe<Scalars['String']['output']>;
   /** The instance id. */
@@ -4277,6 +4315,16 @@ export type ExecInstance = {
   key: Scalars['String']['output'];
   /** `hub` or `spoke`. */
   kind: Scalars['String']['output'];
+  /** The size in bytes of the snapshot stored for it, which its next start loads. Null when none is stored, and from a manager older than ck-exec 0.28. */
+  lastSnapshotBytes: Maybe<Scalars['Int']['output']>;
+  /** The fuel its last stored snapshot took to take (`persist`), which has `fuelPerCall` to spend: a snapshot that needs more fails, and the state is then no longer saved. Null until a snapshot of it has been stored since the execution manager last changed leader, and from a manager or a host older than ck-exec 0.28. */
+  lastSnapshotFuel: Maybe<Scalars['Float']['output']>;
+  /** The fuel its last start used (`spawn`, or `load` from its saved state), whether that start worked or failed. Compare it with `lastStartFuelLimit`: a start that needs more than it is given fails. Null until the instance has started since the execution manager last changed leader, and from a manager or a host older than ck-exec 0.28. */
+  lastStartFuel: Maybe<Scalars['Float']['output']>;
+  /** The fuel that start was given: the node type’s `fuel_per_call`, plus 256 for each byte of the snapshot it loaded. Null where `lastStartFuel` is. */
+  lastStartFuelLimit: Maybe<Scalars['Float']['output']>;
+  /** The earliest time its next start is tried, while it is held back. A start is tried when something next asks for the instance at or after this time (a call, a subscription, a deleted player’s erasure); a time in the past means the next such request starts it. Null when it is not held back, and from a manager older than ck-exec 0.28. */
+  nextStartAt: Maybe<Scalars['DateTime']['output']>;
   nodeType: Scalars['String']['output'];
   /** Its node type is not in the app’s active version: a deploy or a rollback dropped the type and stopped the instance. It keeps its saved state, which a version that deploys the type again starts it from. Never true for a mod. Null from a manager older than ck-exec 0.19. */
   orphaned: Maybe<Scalars['Boolean']['output']>;
@@ -4284,9 +4332,11 @@ export type ExecInstance = {
   phase: Scalars['String']['output'];
   /** Milliseconds since it entered this phase. */
   sinceMs: Scalars['Float']['output'];
+  /** How many starts of it have failed in a row in the app’s own code since it last started; 0 for an instance that starts. It begins again at 1 after a deploy that changes the node type or an `execRestartType`. Null from a manager older than ck-exec 0.28. */
+  startFailures: Maybe<Scalars['Int']['output']>;
 };
 
-/** One guest log line from an app’s ck-exec instances (`ctx.log`), kept for 24 hours. */
+/** One log line of an app’s ck-exec instances, kept for 24 hours: a line its code logged (`ctx.log`), or one the platform wrote about an instance. */
 export type ExecLogLine = {
   __typename?: 'ExecLogLine';
   /** When the instance logged it. */
@@ -4301,7 +4351,7 @@ export type ExecLogLine = {
   key: Scalars['String']['output'];
   /** 0 error, 1 warn, 2 info, 3 debug. */
   level: Scalars['Int']['output'];
-  /** The node type that logged it; empty for a platform note (lines dropped over a rate). */
+  /** The node type that logged it, or that a platform line is about (a failed start, a crash loop, a start or a snapshot close to its fuel); empty for a platform note about the app as a whole (lines dropped over a rate). */
   nodeType: Scalars['String']['output'];
   /** The line, at most 1 KiB. */
   text: Scalars['String']['output'];
@@ -4906,13 +4956,15 @@ export type GraphQlServer = {
 /** Usage totals for a single GraphQL operation over the window. */
 export type GraphqlOperationUsageRow = {
   __typename?: 'GraphqlOperationUsageRow';
-  /** GraphQL operation name (or '(anonymous)'). */
+  /** Calls of this operation that succeeded (string counter), one for each root field resolved. A call that was refused or failed is not counted here, and neither is one made with an org token (orgTokenOperations) or one that names no app. A subscription's pushes are rows of their own, named `<operation>:push`, with bytes and no calls. */
+  calls: Scalars['String']['output'];
+  /** The operation's name as the caller's document named it, or the root field for a document without a name; '(unknown)' for a count recorded without one. */
   operationName: Scalars['String']['output'];
   /** Total bytes received for this operation (string counter). */
   recvBytes: Scalars['String']['output'];
   /** Total bytes sent for this operation (string counter). */
   sendBytes: Scalars['String']['output'];
-  /** Total invocation count (string counter). */
+  /** Operations received plus operations answered (string counter): twice `calls`, since each call that succeeds is counted once each way. Kept as it was; read `calls` for the number of calls. */
   totalOps: Scalars['String']['output'];
 };
 
@@ -5449,7 +5501,7 @@ export type ListVoxelUpdatesByDistanceInput = {
   lowChunk?: InputMaybe<ChunkCoordinatesInput>;
   /** Cube radius in chunks measured as Chebyshev distance: matches chunks whose x, y and z each differ from the center by at most this many chunks. Integer, 1-8 inclusive. With centerCoordinate. */
   maxDistance?: InputMaybe<Scalars['Int']['input']>;
-  /** Optional inclusive lower time bound; only edits with createdAt >= this timestamp are returned. For a reader that keeps a region current: pass the newest createdAt it has read, LESS A FEW SECONDS. An edit's createdAt is the time it was taken, and it becomes readable a moment later, so a read from exactly the newest time can miss an edit taken just before it and stored just after. Reading the overlap again returns edits the reader already holds, which is harmless. What `since` reports: a new edit, an edit written again, and a reverted edit (rollbackVoxelUpdates stamps the revert with its own time). What it cannot report, because the edit is no longer there to return: edits a whole-chunk write replaced (the chunk's own time moves; read getChunksByDistance with its since) and edits deleteVoxelUpdates removed (read the region again after a delete). */
+  /** Optional inclusive lower time bound; only edits with createdAt >= this timestamp are returned. For a reader that keeps a region current: read it once without `since`, and from then on pass the `completeThrough` of the last read, with no margin of your own. An edit's createdAt is taken before the edit becomes readable, so a read from the newest createdAt a reader has seen can miss an edit dated just before it and stored just after; `completeThrough` is the time before which that can no longer happen. What `since` reports: a new edit, an edit written again, and a reverted edit (rollbackVoxelUpdates stamps the revert with its own time). What it cannot report, because the edit is no longer there to return: edits a whole-chunk write replaced (the chunk's own time moves; read getChunksByDistance with its since) and edits deleteVoxelUpdates removed (read the region again after a delete). */
   since?: InputMaybe<Scalars['DateTime']['input']>;
   /** Number of chunks to skip for pagination. Defaults to 0 when omitted. Must be >= 0. */
   skip?: InputMaybe<Scalars['Int']['input']>;
@@ -5808,7 +5860,7 @@ export type Mutation = {
   execModSetSwitch: Array<ExecModSwitch>;
   /** Delist a listing you published: nobody installs it any more; installed copies keep running. */
   execModUnpublish: Scalars['Boolean']['output'];
-  /** Moves one node type's running instances to the app's active version: each is persisted and stopped, and starts again on the active version at its next call. A deploy (execDeploy, execActivateVersion) changes which version NEW instances run but leaves the running instances of the types it keeps on theirs until they stop (it stops those of a type it drops itself); this is how to move them without switching the type off. Requires the org 'manage_compute' permission. */
+  /** Moves one node type's running instances to the app's active version: each is persisted and stopped, and starts again on the active version at its next call. A deploy (execDeploy, execActivateVersion) changes which version NEW instances run but leaves the running instances of the types it keeps on theirs until they stop (it stops those of a type it drops itself); this is how to move them without switching the type off. It also ends the wait of the type's instances that are held back (`ExecInstance.heldBack`): each is started at its next call, from the same saved state, so restart a type whose start failed only once what made it fail has changed. Requires the org 'manage_compute' permission. */
   execRestartType: ExecRestartResult;
   /** Stop trusting an author on a grid, and take back your consent to each of their CLIENT halves there, so none is served to you until you consent or trust again; true when anything was taken back. Works from anywhere, not only inside the grid. Needs only the app-scoped token of the app, not access to it. */
   execRevokeAuthorTrust: Scalars['Boolean']['output'];
@@ -5946,7 +5998,7 @@ export type Mutation = {
   revokeTierAccessProvisioningToken: TierAccessProvisioningToken;
   /** OPERATOR: remove an entry from the list. Accounts it was admitting are refused at their next request, and their sessions and app tokens are ended. Refused on prod. */
   revokeTierAccessRule: TierAccessRule;
-  /** Reverts every voxel edit made by `userId` in `appId` between `from` and `to`, returning one RollbackVoxelEventResult per affected voxel (`applied` tells you whether each was actually changed). DEFAULTS to dryRun=true, which only PREVIEWS the planned reversions without writing; pass dryRun=false to actually apply them (DESTRUCTIVE — mutates world state). A reverted voxel’s edit-log row takes the earlier edit’s type, state and author and the ROLLBACK’s time as its createdAt, so a client reading edits `since` its last sync sees the revert. When the app’s wilderness is closed (`wildernessOpen` false), an applied rollback that would write any chunk of closed, unclaimed wilderness is refused (403) before it writes anything; a dry run is not. Requires a valid bearer token AND the `manage_apps` permission on the org that owns `appId` (super admins bypass). */
+  /** Reverts every voxel edit made by `userId` in `appId` between `from` and `to`, returning one RollbackVoxelEventResult per affected voxel (`applied` tells you whether each was actually changed). DEFAULTS to dryRun=true, which only PREVIEWS the planned reversions without writing; pass dryRun=false to actually apply them (DESTRUCTIVE — mutates world state). A reverted voxel’s edit-log row takes the earlier edit’s type, state and author and the ROLLBACK’s time as its createdAt, so a client reading edits `since` its last sync sees the revert. A rollback that runs for longer than a few seconds gives its rows the time it finishes, so that they are readable within 5 seconds of their createdAt as every edit is; one too large for that is refused with PLATFORM_BUSY and changes nothing: roll back a shorter window. When the app’s wilderness is closed (`wildernessOpen` false), an applied rollback that would write any chunk of closed, unclaimed wilderness is refused (403) before it writes anything; a dry run is not. Requires a valid bearer token AND the `manage_apps` permission on the org that owns `appId` (super admins bypass). */
   rollbackVoxelUpdates: Array<RollbackVoxelEventResult>;
   /** Operator only. Queues every eligible organization for the Twenty sync (BIZ-028 Q12's backfill) and, in LIVE, records it so the daily reconcile starts. With orgId, queues that organization alone (a canary) and records nothing. Needs confirm: true. */
   runCrmBackfill: CrmBackfillResult;
@@ -6124,7 +6176,7 @@ export type Mutation = {
   updateChannel: Group;
   /** Update a channel role's name, rank, and/or permission keys (system roles cannot be renamed/re-ranked). When permissions are supplied they REPLACE the role's existing keys. Requires the 'manage_roles' channel permission (app admins bypass). Note: changing send_messages here does not re-push Buddy until affected members' roles are re-applied via setChannelMemberRoles. */
   updateChannelRole: GroupRole;
-  /** Creates or replaces a chunk's dense voxel grid and/or per-voxel states for the given app and coordinates, records each provided voxel state as an individual voxel update, and asynchronously uploads the chunk to the CDN. WRITES world state. A whole-chunk write: every voxel edit recorded for the chunk at or before it is superseded and removed, so the chunk reads back as written (Chunk.voxelsUpdatedAt; Application API v2.70.0). A client that saves a grid it read earlier therefore overwrites edits made since that read. Leaves chunkState and LODs untouched. Requires an app token for the app and either the 'manage_apps' permission on the app (resolved via its org; super admins bypass) or the voxel edit permission for this chunk that updateVoxel checks (app access, the tier's update_voxel_data, and update_voxel_data on the most specific grid covering the chunk). Throws FORBIDDEN otherwise, and for a chunk only the app's world grid covers while the app's wilderness is closed (App.wildernessWritesOpen false). */
+  /** Creates or replaces a chunk's dense voxel grid and/or per-voxel states for the given app and coordinates, records each provided voxel state as an individual voxel update, and asynchronously uploads the chunk to the CDN. WRITES world state. A whole-chunk write: every voxel edit recorded for the chunk at or before it is superseded and removed, so the chunk reads back as written (Chunk.voxelsUpdatedAt; Application API v2.70.0). A client that saves a grid it read earlier therefore overwrites edits made since that read. Leaves chunkState and LODs untouched. Requires an app token for the app and either the 'manage_apps' permission on the app (resolved via its org; super admins bypass) or the voxel edit permission for this chunk that updateVoxel checks (app access, the tier's update_voxel_data, and update_voxel_data on the most specific grid covering the chunk). Throws FORBIDDEN otherwise, and for a chunk only the app's world grid covers while the app's wilderness is closed (App.wildernessWritesOpen false). A write that cannot be recorded within 5 seconds is refused with PLATFORM_BUSY and nothing is written: send it again. */
   updateChunk: Chunk;
   /** Replaces the level-of-detail (LOD) set for a chunk, preserving voxels, per-voxel states, chunk state and owner; returns the updated chunk (or null if it could not be written). WRITES world state. Requires a valid bearer token AND the `manage_apps` permission on the org that owns input.appId (super admins bypass). */
   updateChunkLods: Maybe<Chunk>;
@@ -6150,7 +6202,7 @@ export type Mutation = {
   updateUserState: User;
   /** Sets the target user’s account `user_type` (e.g. "direct", "deleted"). Requires a super-admin bearer game token (and the management API enabled). */
   updateUserType: User;
-  /** Records (upserts) a single voxel edit in the voxel_updates log for one chunk and returns the resulting Voxel. WRITES world state; getChunk returns the edit in the chunk's voxelStates (the packed grid itself is written only by updateChunk). Requires a valid bearer token AND voxel-edit permission for the target region: the user must have active app access, the `update_voxel_data` tier permission, and `update_voxel_data` on the most specific grid covering the chunk (the smallest by volume; of equal ones the lowest grid id), so a claim, a plot or a safe zone decides its chunks and the app's world grid decides only the wilderness. A chunk no grid covers is refused, and so is a chunk only the app's world grid covers while the app's wilderness is closed (App.wildernessWritesOpen false). */
+  /** Records (upserts) a single voxel edit in the voxel_updates log for one chunk and returns the resulting Voxel. WRITES world state; getChunk returns the edit in the chunk's voxelStates (the packed grid itself is written only by updateChunk). Requires a valid bearer token AND voxel-edit permission for the target region: the user must have active app access, the `update_voxel_data` tier permission, and `update_voxel_data` on the most specific grid covering the chunk (the smallest by volume; of equal ones the lowest grid id), so a claim, a plot or a safe zone decides its chunks and the app's world grid decides only the wilderness. A chunk no grid covers is refused, and so is a chunk only the app's world grid covers while the app's wilderness is closed (App.wildernessWritesOpen false). An edit that cannot be recorded within 5 seconds is refused with PLATFORM_BUSY and nothing is written: send it again. */
   updateVoxel: Voxel;
 };
 
@@ -8163,6 +8215,32 @@ export type OrgToken = {
   updatedAt: Scalars['DateTime']['output'];
 };
 
+/** The calls an organization's servers made of one operation with its org tokens, over a window or in one minute of it. */
+export type OrgTokenOperationRow = {
+  __typename?: 'OrgTokenOperationRow';
+  /** Calls answered, whether with a result or an error (BigInt as a decimal string). */
+  calls: Scalars['BigInt']['output'];
+  /** Of those, the calls answered with an error (BigInt as a decimal string): refused for a missing scope or an app outside the token, PLATFORM_BUSY, a limit reached, and so on. */
+  errors: Scalars['BigInt']['output'];
+  /** With perMinute: the start of the minute this row counts. Otherwise null, and the row counts the whole window. */
+  minute: Maybe<Scalars['DateTime']['output']>;
+  /** The root field called (mintManagedPlayerToken, openFleetSession, refreshFleetSession, execConnectAsServer, fleetSessions, ...), whatever the document was named. */
+  operationName: Scalars['String']['output'];
+};
+
+/** What an organization's servers called with its org tokens in a window, by operation. */
+export type OrgTokenOperations = {
+  __typename?: 'OrgTokenOperations';
+  /** Start of the window answered. */
+  from: Scalars['DateTime']['output'];
+  /** One row for each operation called, by name; with perMinute, one for each operation in each minute it was called, by minute and then name. An operation that was not called has no row. */
+  rows: Array<OrgTokenOperationRow>;
+  /** End of the window answered: the `to` asked for, or the time of the read. */
+  to: Scalars['DateTime']['output'];
+  /** True when there were more rows than one answer carries (5,000): ask for a shorter window. */
+  truncated: Scalars['Boolean']['output'];
+};
+
 /** Returned exactly once - on org token creation. The plaintext `token` field is never re-emitted. Future listings show metadata only via the `OrgToken` type. */
 export type OrgTokenWithSecret = {
   __typename?: 'OrgTokenWithSecret';
@@ -8482,6 +8560,30 @@ export type PlayerCardSetup = {
   externalCustomerId: Scalars['String']['output'];
   /** Stripe publishable key the browser needs to confirm the card. */
   publishableKey: Maybe<Scalars['String']['output']>;
+};
+
+/** When the things a game server keeps about one player last changed in an app. Each time is null until that thing first changes. A time that differs from the one you hold means that thing is to be read again, with the player's app token. */
+export type PlayerChange = {
+  __typename?: 'PlayerChange';
+  /** When the player's app state (userAppState) was last written or deleted, by the player's client or by the app's own code. */
+  appStateChangedAt: Maybe<Scalars['DateTime']['output']>;
+  /** When the player's communication settings (myCommSettings) last changed: the player's choices, a parent's consent, or the player's age bracket. */
+  commChangedAt: Maybe<Scalars['DateTime']['output']>;
+  /** When what myContacts and myBlocks answer for the player last changed: a contact accepted or removed, or a block set or lifted, by the player or by the other player. A request that is still waiting moves nothing. */
+  contactsChangedAt: Maybe<Scalars['DateTime']['output']>;
+  /** When what myTeams and myChannels answer for the player last changed: a team or channel joined, left or removed from, a ban set or lifted, the roles the player holds, the name, rank or rights of one of those roles, or a team or channel the player is in renamed, changed or deleted. */
+  groupsChangedAt: Maybe<Scalars['DateTime']['output']>;
+  /** The player (BigInt as a decimal string). */
+  userId: Scalars['BigInt']['output'];
+};
+
+/** The answer of playerChanges: the players with something changed, and the time to ask from next. */
+export type PlayerChanges = {
+  __typename?: 'PlayerChanges';
+  /** Pass this as `since` in the next call. It is the database clock when this answer was read, less 30 seconds. A change is stamped when it is made and is answered once it is saved, so the next call looks back far enough to include one that was being saved during this call. A change made in those 30 seconds is therefore answered more than once: compare each time with the one you hold. */
+  asOf: Scalars['DateTime']['output'];
+  /** One entry for each player named that has a time to answer, in order of userId. With `since`, only the players with a time at or after it. */
+  players: Array<PlayerChange>;
 };
 
 /** The caller's entitlement to a listing (mode 'free' in P4a). Uninstalling never deletes this row; it is the audit trail P4b attaches payment to. */
@@ -9035,7 +9137,7 @@ export type Query = {
   appDiscovery: Array<AppDiscovery>;
   /** Lists org members eligible for a manual app access grant (active members of the app's owning org). Requires the 'manage_access_tiers' permission on the app; super admins bypass. Use the returned user ids with grantAppAccess. */
   appGrantMemberCandidates: Array<AppGrantMemberCandidate>;
-  /** Top GraphQL operations for an app ranked by bytes over the time range. Read-only reporting; the app must be linked to an environment in the org. Requires the 'view_usage' org permission. */
+  /** An app's GraphQL operations over a time range, the largest by bytes first: what was called with its players' app tokens (and any other token of a signed-in account that names the app), summed over every player. Each row carries the operation's name, its calls (`calls`) and its bytes. The range runs from `since` to `to`, or to now without `to`, and a minute is counted when it starts in the range. Counts are kept by the minute and written every five seconds, so a call is in the answer a few seconds after it is made and a minute is final a few seconds after it ends. Only calls that succeeded are counted. Calls made with an org token are not here: read orgTokenOperations. At most 100 operations. Read-only reporting; the app must be the organization's. Requires the 'view_usage' org permission. */
   appGraphqlOperations: Array<GraphqlOperationUsageRow>;
   /** List an app's code acquisitions (entitlement rows), newest first. Requires 'view_compute_diagnostics'. All rows are mode FREE in P4a; uninstalls never delete acquisitions (audit). */
   appPlayerCodeAcquisitions: Array<PlayerCodeAcquisition>;
@@ -9172,7 +9274,7 @@ export type Query = {
   emailDeliveryConfig: EmailDeliveryConfig;
   /** An app's mods, by grid or by owner, or all of them (at most 1000). Requires the org 'view_compute_diagnostics' permission. */
   execAppMods: Array<ExecMod>;
-  /** Whether an app's ck-exec code may run: its active version, kill switches and budget pause. Requires the org 'view_compute_diagnostics' permission. */
+  /** Whether an app's ck-exec code may run: its active version, kill switches and budget pause, and (`heldBack`) how many of its instances the platform is holding back because their start failed or they crash in a loop, with the first few. Requires the org 'view_compute_diagnostics' permission. */
   execAppStatus: ExecAppStatus;
   /** A ck-exec build's status, compiler log and modules; null when this app has no such build, or it is a player's (a mod's builds are read with `execModBuildStatus`, by the player alone). Builds are kept for 7 days. Requires the org 'view_compute_diagnostics' permission. */
   execBuildStatus: Maybe<ExecBuild>;
@@ -9182,9 +9284,9 @@ export type Query = {
   execEndpointStats: Array<ExecEndpointStat>;
   /** The CLIENT halves a grid serves: those of its mods that are switched on, not stopped by the kill ladder, running as the grid's owner and admitted, each with its capability summary and hash and whether you consented to it, and its author's union summary and hash and whether you trust them. Show one prompt per author and call `execTrustAuthor` (or `execConsentClientMod` per CLIENT half), fetch with `execModClientArtifact`, cache by digest, and poll this to stop CLIENT halves that were removed or changed. Requires access to the app. */
   execGridClientMods: Array<ExecGridClientMod>;
-  /** What the execution manager has placed for an app: every instance, its phase and host. Requires the org 'view_compute_diagnostics' permission. */
+  /** What the execution manager has placed for an app: its instances, each with its phase and host, whether the platform is holding it back and why, and what its last start and its last snapshot used of their fuel. Without arguments it lists every instance; `heldBack: true` lists only what is wrong (an instance whose start failed, or that crashes in a loop), and `nodeType` and `key` narrow it to one node type or one instance, so an app with thousands of instances is not read whole to find one. Sorted by node type and key. Requires the org 'view_compute_diagnostics' permission. */
   execInstances: Array<ExecInstance>;
-  /** Guest log lines from an app's ck-exec instances (`ctx.log`), newest first, kept for 24 hours. Requires the org 'view_compute_diagnostics' permission. */
+  /** Log lines from an app's ck-exec instances, newest first, kept for 24 hours: what its code logs (`ctx.log`), and the platform's own lines about an instance. The platform writes an error line starting `START_FAILED: ` when an instance's start fails in the app's own code (at the first failure, then at most once an hour while it keeps failing) and an info line when it starts again; an error line when an instance crashes five times in a minute; and a warning when a start or a snapshot used three quarters or more of its fuel. Those lines carry the instance's node type and key and no flow. Requires the org 'view_compute_diagnostics' permission. */
   execLogs: Array<ExecLogLine>;
   /** A mod build of yours: its status, compiler log and module. Builds are kept for 7 days. */
   execModBuildStatus: ExecBuild;
@@ -9264,7 +9366,7 @@ export type Query = {
   inputLogSessions: InputLogSessionConnection;
   /** OPERATOR: legal holds, newest first (at most 500), on one organization or account if given; only the ones that apply now unless includeReleased. */
   legalHolds: Array<LegalHold>;
-  /** Lists recorded voxel edits for the chunks of a region, grouped per chunk and paginated over chunks: a cube (center +/- maxDistance, by increasing distance) or a box between two corners (lowChunk and highChunk, at most 4,913 chunks, by x, y, z). It reads the edit log alone, so chunks whose grid was never stored are included. Edits a whole-chunk write has superseded (recorded before Chunk.voxelsUpdatedAt) are left out; the states it stored are listed. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only. */
+  /** Lists recorded voxel edits for the chunks of a region, grouped per chunk and paginated over chunks: a cube (center +/- maxDistance, by increasing distance) or a box between two corners (lowChunk and highChunk, at most 4,913 chunks, by x, y, z). It reads the edit log alone, so chunks whose grid was never stored are included. Edits a whole-chunk write has superseded (recorded before Chunk.voxelsUpdatedAt) are left out; the states it stored are listed. Each answer carries `completeThrough`, the time up to which the read is complete: a reader that keeps a region current passes it as the next read’s `since`. Pages are cut over the chunks that hold edits, so a chunk that loses its last edit while the pages are read (deleteVoxelUpdates, a whole-chunk write) can move a later chunk past a page: read the region again after such a removal. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only. */
   listVoxelUpdatesByDistance: VoxelUpdatesByDistanceResponse;
   /** Lists the recorded voxel edits of a single chunk (optionally only those at/after `since`), one per voxel position, ordered by position and paged by limit (default and most 65,536) and skip. Edits a whole-chunk write has superseded (recorded before Chunk.voxelsUpdatedAt) are left out; the states it stored are listed. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only. */
   listVoxels: Array<Voxel>;
@@ -9351,6 +9453,8 @@ export type Query = {
   orgRoles: Array<OrgRole>;
   /** The organization's signing keys for player assertions, newest first, revoked ones included. Requires manage_players on the org. */
   orgSigningKeys: Array<OrgSigningKey>;
+  /** What an organization's servers called with its org tokens between two times: for each operation, the calls and how many of them were answered with an error. For an organization that wants to see what its game servers ask of Crowded Kingdoms (sign-ins, fleet sessions, hub connections) without counting on its own side. Narrow it to one org token (`orgTokenId`) or one app (`appId`); `perMinute` answers a row for each minute. Counts are kept by the minute and written every five seconds: a call is in the answer a few seconds after it is made, and a minute is final a few seconds after it ends. A minute is counted when it starts in the window. A call is counted under the app it names when that app is the organization's, answered or refused, from the first call. A call that names another organization's app, or an app that does not exist, is counted with the calls that name no app, so the organization's total is every call and no count is kept under an app that is not its own. The platform checks an app the first time an organization's token names it; a server that names many apps new to it within a few seconds has some of those calls counted under no app too. A call refused before the org token was recognised (a token that is revoked or malformed, a request from a browser, a field an org token cannot call) is not counted. The calls a server makes with a PLAYER'S app token are not here: read appGraphqlOperations for the app. Counting began with this field; earlier calls have no rows. The window is at most 31 days, 24 hours with perMinute (BAD_REQUEST past that). Not a billing meter. Requires the 'view_usage' org permission, with a person's session. */
+  orgTokenOperations: OrgTokenOperations;
   /** Lists an organization's API tokens (metadata only; secret values are never returned here). Requires the 'manage_tokens' permission on the org (super admins bypass). */
   orgTokens: Array<OrgToken>;
   /** Org rollup of per-app monthly egress projections for all shared apps, with upgrade prompts when on track to exceed free tier. Requires the 'view_usage' org permission. */
@@ -9371,6 +9475,8 @@ export type Query = {
   platformConfig: PlatformConfig;
   /** The caller's player-wallet auto-recharge settings (off-session card top-up before the player gate denies for funds). */
   playerAutoBilling: PlayerAutoBilling;
+  /** What a game server needs to keep its copy of its players current: for up to 1,000 players of one app, when each player's teams and channels (myTeams, myChannels), contacts and blocks (myContacts, myBlocks), communication settings (myCommSettings) and app state (userAppState) last changed. Call it every few seconds for the players a server carries, with `since` set to the last answer's `asOf`. When one of a player's times differs from the one you hold, read that thing again with the player's app token; the reads are fields of one query, so one request carries them all. Left out of the answer: a player with nothing changed since `since`, a player for whom nothing has changed in this app yet, and an id that is not a player of this app. A player who is missing is one to keep as you have them. Without `since` the answer is every named player that has a time, which is how a server starts and a full check to run now and then. Two callers. A GAME SERVER, with an org token holding the scope fleet:session, whose organization owns the app (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. Refused FORBIDDEN without the scope or the permission, SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list, and BAD_USER_INPUT for more than 1,000 ids. The times are the database's clock, to the millisecond: compare them with each other and with `since`, never with your own clock. */
+  playerChanges: PlayerChanges;
   /** Whether the signed-in account has stored the platform's current player documents (playerLegalDocuments) and, with appId, the app's own (appRequiredDocuments); while the platform still asks for it, the age-of-majority attestation or a birth date too. False means createPortalAuthorizationCode and mintAppToken will refuse with LEGAL_ACCEPTANCE_REQUIRED until recordPlayerConsents. Requires a session token. */
   playerLegalAcceptance: Scalars['Boolean']['output'];
   /** The platform's documents every player accepts before playing, at the versions required now. Show them, with an app's own (appRequiredDocuments), before recordPlayerConsents. Public. */
@@ -9458,7 +9564,7 @@ export type Query = {
   usersPaginated: UsersPage;
   /** Current server version and the minimum client version the server accepts. No authentication required. Compare your client build against minimumClientVersion before connecting and prompt an update if it is too old. */
   versionInfo: ServerVersionInfo;
-  /** Counts an app's recorded voxel edits (the voxel_updates log, one for each voxel position that holds an edit) and the chunks that hold them: every edit of the app, or those in a box of chunks, those made in a time window, or both. For seeing how much a world's edit log holds before reading it or removing from it. Requires manage_apps on the app: call it with an app token of an account that holds it. */
+  /** Counts an app's recorded voxel edits (the voxel_updates log, one for each voxel position that holds an edit) and the chunks that hold them, and answers the newest createdAt among them: every edit of the app, or those in a box of chunks, those made in a time window, or both. For seeing how much a world's edit log holds, and how recent it is, before reading it or removing from it. Requires manage_apps on the app: call it with an app token of an account that holds it. */
   voxelUpdateCount: VoxelUpdateCount;
   /** Returns entries from the immutable voxel edit history (voxel_updates_history) for an app, newest first, optionally filtered by user id and a changed-at time window. Returns up to `limit` entries (DEFAULT 500, max 50000) starting at `offset`. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only. */
   voxelUpdateHistory: Array<VoxelUpdateHistoryEvent>;
@@ -9570,6 +9676,7 @@ export type QueryAppGraphqlOperationsArgs = {
   limit?: InputMaybe<Scalars['Int']['input']>;
   orgId: Scalars['BigInt']['input'];
   since: Scalars['DateTime']['input'];
+  to?: InputMaybe<Scalars['DateTime']['input']>;
 };
 
 
@@ -9923,6 +10030,9 @@ export type QueryExecGridClientModsArgs = {
 
 export type QueryExecInstancesArgs = {
   appId: Scalars['BigInt']['input'];
+  heldBack?: InputMaybe<Scalars['Boolean']['input']>;
+  key?: InputMaybe<Scalars['String']['input']>;
+  nodeType?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -10282,6 +10392,16 @@ export type QueryOrgSigningKeysArgs = {
 };
 
 
+export type QueryOrgTokenOperationsArgs = {
+  appId?: InputMaybe<Scalars['BigInt']['input']>;
+  from: Scalars['DateTime']['input'];
+  orgId: Scalars['BigInt']['input'];
+  orgTokenId?: InputMaybe<Scalars['BigInt']['input']>;
+  perMinute?: InputMaybe<Scalars['Boolean']['input']>;
+  to?: InputMaybe<Scalars['DateTime']['input']>;
+};
+
+
 export type QueryOrgTokensArgs = {
   orgId: Scalars['BigInt']['input'];
 };
@@ -10317,6 +10437,13 @@ export type QueryPaymentEventsArgs = {
 export type QueryPaymentEventsConnectionArgs = {
   after?: InputMaybe<Scalars['String']['input']>;
   first?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
+export type QueryPlayerChangesArgs = {
+  appId: Scalars['BigInt']['input'];
+  since?: InputMaybe<Scalars['DateTime']['input']>;
+  userIds: Array<Scalars['BigInt']['input']>;
 };
 
 
@@ -12448,13 +12575,15 @@ export type VoxelStateInput = {
   voxelType: Scalars['Int']['input'];
 };
 
-/** How many of an app's recorded voxel edits match a selection. */
+/** How many of an app's recorded voxel edits match a selection, and how recent the newest is. */
 export type VoxelUpdateCount = {
   __typename?: 'VoxelUpdateCount';
   /** Chunks that hold at least one of those edits. */
   chunks: Scalars['Int']['output'];
   /** Recorded edits that match (BigInt as a decimal string): one for each voxel position that holds an edit. */
   edits: Scalars['BigInt']['output'];
+  /** The newest createdAt among those edits, or null when none match. An edit carries the time of its last write. */
+  newestCreatedAt: Maybe<Scalars['DateTime']['output']>;
 };
 
 /** Relay-style cursor-paginated connection over voxel edit history entries (VoxelUpdateHistoryEvent). Page with `first`/`after`; cursors are opaque. */
@@ -12597,6 +12726,8 @@ export type VoxelUpdatesByDistanceResponse = {
   centerCoordinate: ChunkCoordinates;
   /** Per-chunk groups of voxel edits: for a cube by increasing Chebyshev distance from centerCoordinate, then x, y, z; for a box by x, y, z. */
   chunks: Array<ChunkVoxelUpdatesResponse>;
+  /** The time up to which this read is complete. Every edit of the region whose createdAt is earlier was readable when the read began, so it is in this answer or in the read's other pages, unless a whole-chunk write superseded it or deleteVoxelUpdates removed it. Pass it as `since` on the next read and add no margin of your own: an edit that becomes readable later carries a createdAt at or after it. That read returns again the edits dated at or after this time, which the reader already holds. For a read of several pages, send every page with the same `since` and keep the FIRST page's completeThrough. It is the platform's clock when the read began, less the time an edit may take to become readable after its createdAt, 30 seconds by default. An edit recorded through this API (updateVoxel, updateChunk, a hub's world.set_voxels and world.set_chunk, rollbackVoxelUpdates) is readable within 5 seconds of its createdAt, or it is refused and nothing is written. The rest of that time allows for an edit a player makes over a realtime connection, which the realtime servers date when they accept it and store afterwards. It moves on while nobody edits, so a read of an unchanged region returns nothing. */
+  completeThrough: Scalars['DateTime']['output'];
   /** The chunk `limit` applied to this page: the one asked for, or 1000 when none (or 0) was. */
   limit: Maybe<Scalars['Int']['output']>;
   /** The chunk `skip` applied to this page: the one asked for, or 0. */

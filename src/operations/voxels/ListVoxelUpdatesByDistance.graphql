@@ -7,6 +7,7 @@ query ListVoxelUpdatesByDistance($input: ListVoxelUpdatesByDistanceInput!) {
     }
     limit
     skip
+    completeThrough
     chunks {
       coordinates {
         x

@@ -1,0 +1,27 @@
+query OrgTokenOperations(
+  $orgId: BigInt!
+  $from: DateTime!
+  $to: DateTime
+  $orgTokenId: BigInt
+  $appId: BigInt
+  $perMinute: Boolean
+) {
+  orgTokenOperations(
+    orgId: $orgId
+    from: $from
+    to: $to
+    orgTokenId: $orgTokenId
+    appId: $appId
+    perMinute: $perMinute
+  ) {
+    from
+    to
+    rows {
+      operationName
+      minute
+      calls
+      errors
+    }
+    truncated
+  }
+}

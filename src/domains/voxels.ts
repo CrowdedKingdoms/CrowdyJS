@@ -1,4 +1,5 @@
 import type { GraphQLClient } from '../client.js';
+import { refusedOnlyForUnknownField, withoutField } from '../schema-floor.js';
 
 import {
   ListVoxelsDocument,
@@ -26,6 +27,27 @@ import {
   type DeleteVoxelUpdatesMutation,
   type DeleteVoxelUpdatesMutationVariables,
 } from '../generated/graphql.js';
+
+/**
+ * A page of {@link VoxelsAPI.listByDistance}: per-chunk groups of voxel edits, the
+ * `centerCoordinate`, the `limit` and `skip` applied, and `completeThrough`.
+ *
+ * `completeThrough` is the time up to which the read is complete (Application API
+ * v2.97.0): pass it as `since` on the next read, with no margin of your own. It is `null`
+ * from an Application API before v2.97.0, which does not answer it: there, pass the newest
+ * `createdAt` you have read, less a few seconds, as before.
+ */
+export type VoxelUpdatesByDistance = Omit<
+  ListVoxelUpdatesByDistanceQuery['listVoxelUpdatesByDistance'],
+  'completeThrough'
+> & { completeThrough: string | null };
+
+/** `listVoxelUpdatesByDistance` as an Application API before v2.97.0 takes it: no `completeThrough`. */
+const ListVoxelUpdatesByDistanceBeforeCompleteThrough = withoutField(
+  ListVoxelUpdatesByDistanceDocument,
+  'listVoxelUpdatesByDistance',
+  'completeThrough',
+);
 
 /**
  * The most `deleteVoxelUpdates` calls {@link VoxelsAPI.deleteUntilComplete} makes unless it
@@ -86,6 +108,12 @@ export interface VoxelUpdatesDeletion {
  * (`SCOPE_MISSING` / `FORBIDDEN`).
  */
 export class VoxelsAPI {
+  /**
+   * False once an Application API refused `completeThrough` as a field it does not have
+   * (one before v2.97.0): from then on this client asks without it, for its lifetime.
+   */
+  private completeThroughServed = true;
+
   constructor(private gql: GraphQLClient) {}
 
   /**
@@ -118,31 +146,61 @@ export class VoxelsAPI {
    * the edit log alone, so it returns edits in chunks whose grid was never
    * stored. Read-only.
    *
-   * **Keeping a region current with `since`.** Pass the newest `createdAt` you
-   * have read, less a few seconds. An edit's `createdAt` is the time it was
-   * taken, and it becomes readable a moment later, so a read from exactly the
-   * newest time can miss an edit taken just before it and stored just after.
-   * Reading the overlap again returns edits you already hold. A read with
-   * `since` reports a new edit, an edit written again and a reverted edit
-   * ({@link rollback} stamps the revert with its own time). It cannot report an
-   * edit that is no longer there: edits a whole-chunk write replaced (the
-   * chunk's own time moves, so read `chunks.byDistance` with its `since`) and
-   * edits {@link delete} removed (read the region again after a delete).
+   * **Keeping a region current with `since` (18.44.0, Application API v2.97.0).**
+   * Read the region once without `since`. From then on pass the
+   * `completeThrough` of the last read as `since`, and add no margin of your
+   * own. `completeThrough` is the time before which every edit of the region
+   * was readable when the read began, so nothing dated earlier can still appear.
+   * The next read returns again the edits dated at or after it, which you
+   * already hold. For a read of several pages, send every page with the same
+   * `since` and keep the FIRST page's `completeThrough`. It moves on while
+   * nobody edits, so a read of an unchanged region returns nothing.
+   *
+   * **Against an Application API before v2.97.0 `completeThrough` is `null`,
+   * and the read works as it did.** The first read asks for the field; an older
+   * API refuses a field it does not have, and this client then asks again
+   * without it, once, and asks without it for the rest of its lifetime. There,
+   * pass the newest `createdAt` you have read, less a few seconds: an edit's
+   * `createdAt` is taken before the edit becomes readable, so a read from
+   * exactly the newest time can miss an edit dated just before it and stored
+   * just after.
+   *
+   * A read with `since` reports a new edit, an edit written again and a
+   * reverted edit ({@link rollback} stamps the revert with its own time). It
+   * cannot report an edit that is no longer there: edits a whole-chunk write
+   * replaced (the chunk's own time moves, so read `chunks.byDistance` with its
+   * `since`) and edits {@link delete} removed (read the region again after a
+   * delete). Pages are cut over the chunks that hold edits, so read the region
+   * again after such a removal that happened while its pages were read.
    *
    * @param input - {@link ListVoxelUpdatesByDistanceInput}: `appId`, the
    *   region, optional `limit` (max **chunks**, not voxels — default 1000) /
    *   `skip` (default 0), and an optional `since` lower time bound.
-   * @returns A {@link VoxelUpdatesByDistanceResponse}: per-chunk groups of voxel
-   *   edits, `centerCoordinate` (for a box, its middle chunk) and the
-   *   `limit`/`skip` applied.
+   * @returns A {@link VoxelUpdatesByDistance}: per-chunk groups of voxel
+   *   edits, `centerCoordinate` (for a box, its middle chunk), the
+   *   `limit`/`skip` applied, and `completeThrough` (`null` from an Application
+   *   API before v2.97.0).
    * @throws {CrowdyGraphQLError} `BAD_USER_INPUT` (e.g. `maxDistance` outside
    *   `1-8`, or a box over 4,913 chunks), `UNAUTHENTICATED`, or `FORBIDDEN`.
    */
   async listByDistance(
     input: ListVoxelUpdatesByDistanceQueryVariables['input']
-  ): Promise<ListVoxelUpdatesByDistanceQuery['listVoxelUpdatesByDistance']> {
-    const data = await this.gql.request(ListVoxelUpdatesByDistanceDocument, { input });
-    return data.listVoxelUpdatesByDistance;
+  ): Promise<VoxelUpdatesByDistance> {
+    if (this.completeThroughServed) {
+      try {
+        const data = await this.gql.request(ListVoxelUpdatesByDistanceDocument, { input });
+        return data.listVoxelUpdatesByDistance;
+      } catch (error) {
+        // Only the one refusal that says this API has no such field. Anything else is the
+        // caller's to see: the read is not sent twice for it.
+        if (!refusedOnlyForUnknownField(error, 'VoxelUpdatesByDistanceResponse', 'completeThrough')) {
+          throw error;
+        }
+        this.completeThroughServed = false;
+      }
+    }
+    const data = await this.gql.request(ListVoxelUpdatesByDistanceBeforeCompleteThrough, { input });
+    return { ...data.listVoxelUpdatesByDistance, completeThrough: null };
   }
 
   /**
@@ -154,12 +212,17 @@ export class VoxelsAPI {
    * specific grid covering the chunk. A chunk no grid covers is refused, and so
    * is one only the app's world grid covers while its wilderness is closed.
    *
+   * An edit that cannot be recorded within 5 seconds is refused `PLATFORM_BUSY`
+   * and nothing is written (Application API v2.97.0): `platformBusyOf(error)`
+   * reads it, with the wait the API names. Send the edit again after that wait.
+   *
    * @param input - {@link UpdateVoxelInput}: `appId`, chunk `coordinates`, the
    *   local voxel `location` and the `voxelType` to write (app-defined
    *   int16s), and an optional base64 `state` blob (at most 1,024 bytes).
    * @returns The resulting {@link Voxel}.
    * @throws {CrowdyGraphQLError} `SCOPE_MISSING` / `FORBIDDEN` (missing
-   *   `update_voxel_data`), `BAD_USER_INPUT`, or `UNAUTHENTICATED`.
+   *   `update_voxel_data`), `BAD_USER_INPUT`, `UNAUTHENTICATED`, or
+   *   `PLATFORM_BUSY` (nothing was written; `platformBusyOf`).
    */
   async update(
     input: UpdateVoxelMutationVariables['input']
@@ -225,6 +288,10 @@ export class VoxelsAPI {
    * state). Privileged: requires the `manage_apps` permission on the org that
    * owns `appId` (super admins bypass). Requires game-api ≥ v0.10.3.
    *
+   * A rollback too large to be recorded in time is refused `PLATFORM_BUSY` and
+   * changes nothing (Application API v2.97.0; `platformBusyOf`): roll back a
+   * shorter window.
+   *
    * Pass `idempotencyKey` to make retries safe: replaying with the same key and
    * identical input returns the first result instead of re-applying, while the
    * same key with **different** input throws {@link CrowdyGraphQLError} with
@@ -250,13 +317,16 @@ export class VoxelsAPI {
   }
 
   /**
-   * Count an app's recorded voxel edits and the chunks that hold them
-   * (`voxelUpdateCount`; 18.42.0, Application API v2.95.0): every edit of the
-   * app, or those in a box of chunks, those made in a time window, or both. One
-   * edit is counted for each voxel position that holds one. Use it to see how
-   * much a world's edit log holds before you read it or remove from it.
-   * Read-only. Requires `manage_apps` on the app: call it with an app token of
-   * an account that holds it, as {@link rollback}.
+   * Count an app's recorded voxel edits and the chunks that hold them, and
+   * answer how recent the newest is (`voxelUpdateCount`; 18.42.0): every edit of
+   * the app, or those in a box of chunks, those made in a time window, or both.
+   * One edit is counted for each voxel position that holds one. Use it to see
+   * how much a world's edit log holds, and how recent it is, before you read it
+   * or remove from it. Read-only. Requires `manage_apps` on the app: call it
+   * with an app token of an account that holds it, as {@link rollback}.
+   *
+   * **From 18.44.0 it needs Application API v2.97.0** (v2.95.0 before): it
+   * selects `newestCreatedAt`, which an earlier API refuses.
    *
    * @param selection - {@link VoxelUpdateSelectionInput}: `appId`, an optional
    *   box (`lowChunk` and `highChunk`, both inclusive, of any size) and an
@@ -264,7 +334,9 @@ export class VoxelsAPI {
    *   `createdAt`). An edit carries the time of its last write: a position
    *   edited twice has the later time, and a reverted edit the time of the
    *   rollback.
-   * @returns `edits` (BigInt as a decimal string) and `chunks`.
+   * @returns `edits` (BigInt as a decimal string), `chunks`, and
+   *   `newestCreatedAt`: the newest `createdAt` among those edits, or null when
+   *   none match.
    * @throws {CrowdyGraphQLError} `SCOPE_MISSING` / `FORBIDDEN` (missing
    *   `manage_apps`), `BAD_USER_INPUT`, or `UNAUTHENTICATED`.
    */

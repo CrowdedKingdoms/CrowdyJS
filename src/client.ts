@@ -102,6 +102,13 @@ export interface GraphQLRequestOptions {
    * A `WRONG_DATACENTER` refusal is still followed once, to the endpoint the refusal names.
    */
   endpoint?: string;
+  /**
+   * Send this request with this Bearer token in place of the client's own, which is left as
+   * it is. For a server that holds its players' app tokens and reads for one of them
+   * (`fleetSessions.readPlayer`): one request, no second client. {@link GraphQLClient.bearer}
+   * still answers the client's own token.
+   */
+  bearer?: string;
 }
 
 /**
@@ -458,7 +465,7 @@ export class GraphQLClient {
     const followCaller = () => controller.abort(caller?.reason);
     if (caller?.aborted) followCaller();
     else caller?.addEventListener('abort', followCaller, { once: true });
-    const token = this.session.getToken();
+    const token = options.bearer ?? this.session.getToken();
     const signal = controller.signal;
     const lbCookie = this.lbCookieStore?.headerValue();
 
