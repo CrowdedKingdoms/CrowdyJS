@@ -3,15 +3,18 @@ query AppGraphqlOperations(
   $appId: BigInt!
   $since: DateTime!
   $limit: Int
+  $to: DateTime
 ) {
   appGraphqlOperations(
     orgId: $orgId
     appId: $appId
     since: $since
     limit: $limit
+    to: $to
   ) {
     operationName
     totalOps
+    calls
     sendBytes
     recvBytes
   }

@@ -91,6 +91,8 @@ export function createBootstrapRediscover(
           query: BOOTSTRAP_QUERY,
           variables: { appId },
         }),
+        // The probe carries the Bearer token: it follows no redirect (no-redirect.ts).
+        redirect: 'manual',
         ...(controller ? { signal: controller.signal } : {}),
       });
       if (!res.ok) {

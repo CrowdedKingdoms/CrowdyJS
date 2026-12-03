@@ -26,6 +26,7 @@ import {
 import { moveFromErrors, type DatacenterMove } from './datacenter-redirect.js';
 import { gotNoAnswer } from './dropped-read.js';
 import { whyNotFollow } from './estate.js';
+import { NO_REDIRECT, REDIRECT_NOT_FOLLOWED, answeredWithRedirect } from './no-redirect.js';
 import { addressKey } from './unreachable-addresses.js';
 import type { LbCookieStore } from './lb-cookie-store.js';
 import { CROWDY_DEFAULT_HTTP_ORIGIN } from './default-origin.js';
@@ -84,6 +85,12 @@ export interface GraphQLClientConfig {
    * The `fetch` to POST with. Defaults to the global. A grid program (the
    * sandboxed JS runtime of `@crowdedkingdoms/crowdyjs/grid-program`) passes one
    * that relays over a MessagePort, because its sandbox has no network.
+   *
+   * **A `fetch` you supply must not follow a redirect to another origin.** Every request
+   * carries the client's Bearer token and is sent with `redirect: 'manual'`; the SDK
+   * refuses a redirect answer ({@link CrowdyHttpError}) and never follows one. A `fetch`
+   * that ignores that option and follows redirects itself can hand the request, and with
+   * some HTTP libraries the token, to whatever address a redirect names.
    */
   fetch?: typeof fetch;
 }
@@ -102,6 +109,13 @@ export interface GraphQLRequestOptions {
    * A `WRONG_DATACENTER` refusal is still followed once, to the endpoint the refusal names.
    */
   endpoint?: string;
+  /**
+   * Send this request with this Bearer token in place of the client's own, which is left as
+   * it is. For a server that holds its players' app tokens and reads for one of them
+   * (`fleetSessions.readPlayer`): one request, no second client. {@link GraphQLClient.bearer}
+   * still answers the client's own token.
+   */
+  bearer?: string;
 }
 
 /**
@@ -128,6 +142,10 @@ export interface UnreachableEndpoint {
  * Most consumers should use the typed sub-clients on `CrowdyClient` instead;
  * reach for this directly only via the low-level escape hatch
  * (`client.graphql.request(...)`).
+ *
+ * It follows no HTTP redirect: the Application API never answers a GraphQL request with
+ * one, so a redirect is refused as a {@link CrowdyHttpError} and the request, with its
+ * Bearer token, goes nowhere else.
  *
  * Failure modes:
  * - {@link CrowdyHttpError} — the endpoint returned a non-2xx HTTP status.
@@ -458,7 +476,7 @@ export class GraphQLClient {
     const followCaller = () => controller.abort(caller?.reason);
     if (caller?.aborted) followCaller();
     else caller?.addEventListener('abort', followCaller, { once: true });
-    const token = this.session.getToken();
+    const token = options.bearer ?? this.session.getToken();
     const signal = controller.signal;
     const lbCookie = this.lbCookieStore?.headerValue();
 
@@ -473,10 +491,15 @@ export class GraphQLClient {
         },
         body: JSON.stringify(requestBody),
         credentials: this.lbCookieStore ? 'include' : 'same-origin',
+        // The request and its Bearer token go to `sentTo` and nowhere a redirect names.
+        ...NO_REDIRECT,
         signal,
       });
 
       clearTimeout(timeoutId);
+      if (answeredWithRedirect(response)) {
+        throw new CrowdyHttpError(response.status, REDIRECT_NOT_FOLLOWED);
+      }
       this.lbCookieStore?.ingestSetCookie(response.headers);
 
       if (!response.ok) {

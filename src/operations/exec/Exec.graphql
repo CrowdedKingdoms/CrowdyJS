@@ -60,8 +60,8 @@ query ExecLogs(
   }
 }
 
-query ExecInstances($appId: BigInt!) {
-  execInstances(appId: $appId) {
+query ExecInstances($appId: BigInt!, $heldBack: Boolean, $nodeType: String, $key: String) {
+  execInstances(appId: $appId, heldBack: $heldBack, nodeType: $nodeType, key: $key) {
     instanceId
     nodeType
     key
@@ -71,6 +71,15 @@ query ExecInstances($appId: BigInt!) {
     epoch
     sinceMs
     heldBack
+    heldBackSince
+    startFailures
+    nextStartAt
+    erasuresWaiting
+    lastStartFuel
+    lastStartFuelLimit
+    lastSnapshotFuel
+    lastSnapshotBytes
+    fuelPerCall
     orphaned
   }
 }
@@ -124,6 +133,19 @@ fragment ExecAppStatusFields on ExecAppStatus {
 query ExecAppStatus($appId: BigInt!) {
   execAppStatus(appId: $appId) {
     ...ExecAppStatusFields
+    heldBack {
+      count
+      erasuresWaiting
+      instances {
+        instanceId
+        nodeType
+        key
+        reason
+        since
+        startFailures
+        nextStartAt
+      }
+    }
   }
 }
 
