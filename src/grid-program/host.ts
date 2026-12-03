@@ -7,6 +7,7 @@ import {
   type GridProgramRequest,
 } from './protocol.js';
 import type { GridScope } from '../grid-scope.js';
+import { NO_REDIRECT, REDIRECT_NOT_FOLLOWED, answeredWithRedirect } from '../no-redirect.js';
 
 /** A grid token as the host holds it. */
 export interface HeldGridToken {
@@ -172,8 +173,14 @@ export class GridProgramHost {
               ? { operationName: body.operationName }
               : {}),
           }),
+          // The request carries the grid token: it follows no redirect (no-redirect.ts).
+          ...NO_REDIRECT,
         },
       );
+      if (answeredWithRedirect(response)) {
+        this.reply({ t: 'http-error', id: msg.id, message: REDIRECT_NOT_FOLLOWED });
+        return;
+      }
       this.reply({
         t: 'http-result',
         id: msg.id,

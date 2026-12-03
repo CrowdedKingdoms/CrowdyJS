@@ -783,6 +783,26 @@ export class ExecConnection {
     return this.server;
   }
 
+  /**
+   * What a log line or `JSON.stringify` shows of a connection: its host, whether it is a
+   * server's, whether it is open, and how many topics it subscribes to. Never the endpoint
+   * (it holds the connect token) or the socket (its URL ends in that token).
+   */
+  toJSON(): Record<string, unknown> {
+    return {
+      host: this.host,
+      server: this.server,
+      open: this.ws !== null && !this.closed,
+      closed: this.closed,
+      subscriptions: this.subs.size,
+    };
+  }
+
+  /** @internal Node's `console.log` and `util.inspect` show {@link toJSON}, never the token. */
+  [Symbol.for('nodejs.util.inspect.custom')](): string {
+    return `ExecConnection ${JSON.stringify(this.toJSON())}`;
+  }
+
   /** The execution host this connection is on. */
   get host(): string {
     return this.endpoint?.host ?? '';

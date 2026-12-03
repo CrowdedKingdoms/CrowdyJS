@@ -81,6 +81,8 @@ export class LbCookieStore {
         },
         body: JSON.stringify({ query: '{ __typename }' }),
         credentials: 'include',
+        // The request carries the Bearer token: it follows no redirect (no-redirect.ts).
+        redirect: 'manual',
         signal,
       });
       this.ingestSetCookie(response.headers);
