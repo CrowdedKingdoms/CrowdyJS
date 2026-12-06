@@ -781,6 +781,103 @@ export function platformBusyOf(value: unknown): { retryAfterMs: number } | null 
 }
 
 /**
+ * Which sign-in line holds a sign-in ({@link SignInQueueRefusal.line}):
+ *
+ * - `TIER`: the line for everyone signing in to the environment. The platform is admitting
+ *   sign-ins as fast as it can.
+ * - `ORGANIZATION`: the organization's own line. It is at its sign-ins a minute, and its
+ *   players are admitted at that rate.
+ * - `MOJANG`: the check of a Minecraft account. Minecraft's own sign-in service is slow, or
+ *   has asked the platform to slow down.
+ */
+export type SignInLine = 'TIER' | 'ORGANIZATION' | 'MOJANG';
+
+/**
+ * A sign-in the platform could not take yet, and its place in the sign-in line
+ * ({@link signInQueueOf}; Application API v2.99.0).
+ */
+export interface SignInQueueRefusal {
+  /**
+   * The sign-in's ticket: an opaque string of at most 512 characters. Send it as
+   * `queueTicket` with the next try of the SAME sign-in (the same organization, app and
+   * player). It is good for that one sign-in, and no longer once its turn has passed. It
+   * is no credential and names nobody.
+   */
+  ticket: string;
+  /** How many sign-ins are ahead of this one. */
+  place: number;
+  /** The wait until its turn, in milliseconds, estimated when the refusal was made. It can grow or shrink. */
+  estimatedWaitMs: number;
+  /**
+   * Which line holds the sign-in, or `null` when the Application API does not say. It is
+   * `extensions.queue.line` when the API sends it. An API that does not send it names only
+   * the Minecraft account check (`extensions.reason: "mojang"`), which is read as `MOJANG`.
+   * A sign-in can wait in more than one line; this is the one that holds it longest. A
+   * value this SDK does not know is returned as the API sent it.
+   */
+  line: SignInLine | (string & {}) | null;
+  /**
+   * When to try again, in milliseconds, as the API sent it: a little before the wait is
+   * over, and at most 30 seconds away. Wait {@link retryWaitMs} of it, never less.
+   */
+  retryAfterMs: number;
+  /**
+   * `signInWithMinecraft` only: `true` when the next try needs a new server id from
+   * `portal.minecraftChallenge` (the one sent has run out, or Mojang has confirmed it
+   * already), `false` when the same server id is still good after the wait, `null` for
+   * every other sign-in.
+   */
+  newChallenge: boolean | null;
+}
+
+/**
+ * A sign-in that was told to wait in the sign-in line, or `null`: a `PLATFORM_BUSY` refusal
+ * of `exchangeManagedPlayerAssertion`, `signInWithMinecraft` or an organization's own
+ * `mintManagedPlayerToken` whose `extensions.queue` carries a ticket (Application API
+ * v2.99.0). Show the player `place` and `estimatedWaitMs`, wait `retryAfterMs`, and send the
+ * sign-in again with `ticket` as its `queueTicket`; `waitInSignInLine` does that for you.
+ *
+ * `null` for every other error, and for a `PLATFORM_BUSY` with no place: a line that is
+ * full or switched off answers that, and {@link platformBusyOf} still reads its wait.
+ *
+ * @example
+ * try {
+ *   await client.portal.exchangeManagedPlayerAssertion({ appId, assertion, queueTicket });
+ * } catch (error) {
+ *   const waiting = signInQueueOf(error);
+ *   if (!waiting) throw error;
+ *   showPlace(waiting.place, waiting.estimatedWaitMs);
+ *   queueTicket = waiting.ticket; // and try again after retryWaitMs(waiting.retryAfterMs)
+ * }
+ */
+export function signInQueueOf(value: unknown): SignInQueueRefusal | null {
+  const entry = errorWithCode(value, PLATFORM_BUSY_CODE);
+  const queue = entry?.extensions?.queue as
+    | { ticket?: unknown; place?: unknown; estimatedWaitMs?: unknown; line?: unknown }
+    | null
+    | undefined;
+  if (!entry || !queue || typeof queue !== 'object') return null;
+  if (typeof queue.ticket !== 'string' || queue.ticket.length === 0) return null;
+  const count = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+  const newChallenge = entry.extensions?.newChallenge;
+  const line =
+    typeof queue.line === 'string' && queue.line.length > 0
+      ? queue.line
+      : entry.extensions?.reason === 'mojang'
+        ? 'MOJANG'
+        : null;
+  return {
+    ticket: queue.ticket,
+    place: count(queue.place),
+    estimatedWaitMs: count(queue.estimatedWaitMs),
+    line,
+    retryAfterMs: retryAfterMsOf(entry),
+    newChallenge: typeof newChallenge === 'boolean' ? newChallenge : null,
+  };
+}
+
+/**
  * A `LEGAL_ACCEPTANCE_REQUIRED` refusal (HTTP 403), or `null`. `missingDocuments` is what the
  * player still has to accept: the platform's player documents (`appId` null) and the app's own
  * (`appId` set). Show those documents, then record the player's agreement

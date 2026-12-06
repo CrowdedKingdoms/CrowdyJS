@@ -226,8 +226,31 @@ const ExchangeManagedPlayerAssertionDocument = parse(
   `mutation ExchangeManagedPlayerAssertion($input: ExchangeManagedPlayerAssertionInput!) { exchangeManagedPlayerAssertion(input: $input) { ${APP_TOKEN_FIELDS} } }`,
 ) as TypedDocumentNode<
   { exchangeManagedPlayerAssertion: AppTokenResponse },
-  { input: { appId: string; assertion: string } }
+  { input: { appId: string; assertion: string; queueTicket?: string } }
 >;
+
+/** The most tickets one {@link PortalAPI.signInQueue} call reads. */
+export const SIGN_IN_QUEUE_MAX_TICKETS = 1_000;
+
+/** Where one ticket stands in the sign-in line ({@link PortalAPI.signInQueue}). */
+export interface SignInQueuePlace {
+  /** How many are ahead of this sign-in. 0 when its turn has come, and for an expired ticket. */
+  place: number;
+  /** The platform's estimate, now, of the wait until this sign-in's turn, in milliseconds. 0 when the turn has come. */
+  estimatedWaitMs: number;
+  /** The turn has come: try the sign-in now, with the ticket. A turn is kept for a short time, so try without delay. */
+  ready: boolean;
+  /**
+   * The ticket is no longer good: it was used, its turn passed, the sign-in holds a newer
+   * ticket, or the string is no ticket. Sign in without it; a new one is handed out if
+   * there is still a wait.
+   */
+  expired: boolean;
+}
+
+const SignInQueueDocument = parse(
+  `query SignInQueue($tickets: [String!]!) { signInQueue(tickets: $tickets) { place estimatedWaitMs ready expired } }`,
+) as TypedDocumentNode<{ signInQueue: SignInQueuePlace[] }, { tickets: string[] }>;
 
 /** {@link PortalAPI.minecraftChallenge}'s answer: a one-time server id for Mojang's session join. */
 export interface MinecraftChallenge {
@@ -257,6 +280,12 @@ export interface MinecraftSignInParams {
   country: string;
   /** A player under 18 confirmed a parent or guardian agreed; required true under 18. */
   parentalConfirmation?: boolean;
+  /**
+   * The ticket a refused try of this sign-in was handed (`signInQueueOf(error).ticket`;
+   * 18.45.0, Application API v2.99.0). Leave it out on the first try. It is sent only when
+   * you give one, so a sign-in without it asks what 18.44.1 asked.
+   */
+  queueTicket?: string;
   /**
    * Every document `auth.playerLegalDocuments()` and `auth.appRequiredDocuments(appId)` name,
    * at those versions, which the player accepted in game (recorded with method `IN_GAME`).
@@ -770,9 +799,20 @@ export class PortalAPI {
   async exchangeManagedPlayerAssertion(params: {
     appId: string;
     assertion: string;
+    /**
+     * The ticket a refused try of this sign-in was handed (`signInQueueOf(error).ticket`;
+     * 18.45.0, Application API v2.99.0). Leave it out on the first try. It is sent only
+     * when you give one, so a sign-in without it asks what 18.44.1 asked.
+     */
+    queueTicket?: string;
   }): Promise<AppTokenResponse> {
     const data = await this.api.request(ExchangeManagedPlayerAssertionDocument, {
-      input: { appId: params.appId, assertion: params.assertion },
+      input: {
+        appId: params.appId,
+        assertion: params.assertion,
+        // Only with a ticket: an Application API before v2.99.0 refuses the field.
+        ...(params.queueTicket ? { queueTicket: params.queueTicket } : {}),
+      },
     });
     this.store(data.exchangeManagedPlayerAssertion, false);
     return data.exchangeManagedPlayerAssertion;
@@ -823,10 +863,44 @@ export class PortalAPI {
       ...(params.parentalConfirmation !== undefined
         ? { parentalConfirmation: params.parentalConfirmation }
         : {}),
+      // Only with a ticket: an Application API before v2.99.0 refuses the field.
+      ...(params.queueTicket ? { queueTicket: params.queueTicket } : {}),
     };
     const data = await this.api.request(SignInWithMinecraftDocument, { input });
     this.store(data.signInWithMinecraft, false);
     return data.signInWithMinecraft;
+  }
+
+  /**
+   * Where sign-ins stand in the sign-in line (`signInQueue`; 18.45.0, Application API
+   * v2.99.0): for each ticket a refused sign-in was handed ({@link signInQueueOf}), how
+   * many are ahead, the wait estimated now, and whether to try. It tries no sign-in, so it
+   * costs the platform far less than one: a game server that holds many waiting players
+   * reads all their places with one call a second, shows each player theirs, and sends the
+   * sign-in only for those that are `ready`.
+   *
+   * The answer is in the order of `tickets`. **`ready`: try the sign-in now, with the
+   * ticket. `expired`: try it without the ticket.** A string that is no ticket answers as
+   * an expired one. While the line is switched off, every ticket answers `ready`.
+   *
+   * It needs no credential: a ticket says nothing about who it is for. An address that
+   * reads far more than once a second is refused `RATE_LIMITED` with
+   * `extensions.retryAfterMs`.
+   *
+   * @param tickets - At most {@link SIGN_IN_QUEUE_MAX_TICKETS}. An empty list answers `[]`
+   *   and sends nothing.
+   * @throws RangeError for more than {@link SIGN_IN_QUEUE_MAX_TICKETS} tickets, before any
+   *   request. The message names the count and no ticket.
+   */
+  async signInQueue(tickets: readonly string[]): Promise<SignInQueuePlace[]> {
+    if (tickets.length > SIGN_IN_QUEUE_MAX_TICKETS) {
+      throw new RangeError(
+        `signInQueue reads at most ${SIGN_IN_QUEUE_MAX_TICKETS} tickets a call, and ${tickets.length} were given: ask in several calls`,
+      );
+    }
+    if (tickets.length === 0) return [];
+    const data = await this.api.request(SignInQueueDocument, { tickets: [...tickets] });
+    return data.signInQueue;
   }
 
   // ----- Consent + connected apps ------------------------------------------

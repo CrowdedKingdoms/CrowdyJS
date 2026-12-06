@@ -47,7 +47,7 @@
  */
 
 /** The published package version. Mirrors `package.json`. */
-export const VERSION = '18.44.1';
+export const VERSION = '18.45.0';
 
 export { LbCookieStore } from './lb-cookie-store.js';
 export {
@@ -271,6 +271,9 @@ export {
   fleetSessionLimitOf,
   fleetSessionNotFoundOf,
   platformBusyOf,
+  signInQueueOf,
+  type SignInLine,
+  type SignInQueueRefusal,
   MAX_RETRY_AFTER_WAIT_MS,
   retryWaitMs,
   LEGAL_ACCEPTANCE_REQUIRED_CODE,
@@ -436,6 +439,8 @@ export {
   type SignInParams,
   type MinecraftChallenge,
   type MinecraftSignInParams,
+  SIGN_IN_QUEUE_MAX_TICKETS,
+  type SignInQueuePlace,
   type AcceptedLegalDocument,
 } from './domains/portal.js';
 export {
@@ -458,6 +463,14 @@ export {
   type PublishFileInput,
 } from './domains/hosting.js';
 export { generatePkcePair, generateState, type PkcePair } from './pkce.js';
+export {
+  waitInSignInLine,
+  SIGN_IN_LINE_DEFAULT_WAIT_MS,
+  SIGN_IN_LINE_DEFAULT_MAX_WAIT_MS,
+  type SignInLineTry,
+  type SignInLinePlace,
+  type SignInLineOptions,
+} from './sign-in-line.js';
 export {
   PlatformAPI,
   type PlatformConfig,
