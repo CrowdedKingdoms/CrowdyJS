@@ -99,16 +99,18 @@ address the redirect names.
 **A WebSocket class you pass the SDK must not follow redirects (18.44.1).** A browser's
 `WebSocket` and Node's built-in one never do. A class you supply can (`ws` does with
 `followRedirects`), and it then reports the address it ended at in `url`. When a hub
-connection's or a subscription's socket opens at another scheme, host, or path than the one
-it was given, the SDK closes it and sends nothing on it: no `connection_init` with your
-token, no hub call, no player's pass. The hub connection fails with `Unavailable`, and a
+connection's, a subscription's, or a grid program host's socket opens at another scheme,
+host, or path than the one it was given, the SDK closes it and sends nothing on it: no
+`connection_init` with your token, no hub call, no player's pass. An address you gave as
+`http:` or `https:` is the `ws:` or `wss:` address a socket opens it as. The hub connection fails with `Unavailable`, and a
 subscription reports a `CrowdyRealtimeError` and connects again.
 
 **A credential is kept out of errors and logs (18.44.1).**
 
 - **A token that cannot travel in an HTTP header is refused before the request is made.**
-  `fetch` refuses a header that holds a NUL, a line break inside it, or a character above
-  U+00FF, and names the whole header in its error. The SDK now throws `CrowdyProtocolError`
+  `fetch` refuses a header that holds a NUL, a line break, or a character above U+00FF, and
+  names the whole header in its error. A token that starts with a line break is such a
+  header, because the token follows `Bearer ` in it. The SDK now throws `CrowdyProtocolError`
   first, with a message that describes the token and never shows it. Nothing is sent, and
   the request is not counted toward re-discovery. A token that ends in a line break is sent
   as before: `fetch` strips it. Strip a token where you read it.

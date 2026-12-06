@@ -132,29 +132,34 @@ super-admin's session). There is no SDK replacement.
 2. **`dompurify` 3.5.1** (was 3.4.17), for two advisories published on December 6, 2026
    (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j). The SDK's own code does not call it.
 3. **A token that cannot travel in an HTTP header is refused before the request is made.**
-   A Bearer token with a NUL, a line break inside it, or a character above U+00FF used to
-   make `fetch` throw, and the SDK reported that as `CrowdyNetworkError` with the header,
+   A Bearer token with a NUL, a line break at its start or inside it, or a character above
+   U+00FF used to make `fetch` throw, and the SDK reported that as `CrowdyNetworkError` with the header,
    token included, in its message, counted the request as one the endpoint did not answer,
    and logged it. Such a request now throws `CrowdyProtocolError` with a message that
    describes the token without showing it. Nothing is sent, and it does not count toward
    re-discovery. **What changes for you:** only if your client held such a token, the error
    class is `CrowdyProtocolError`, where it was `CrowdyNetworkError`. Every token `fetch`
-   accepts is sent exactly as before, one that ends in a line break included.
+   accepts is sent exactly as before, one that ends in a line break or starts with a space
+   included. A grid program's host builds its header the same way, and tells the program a
+   fixed text when it cannot.
 4. **A hub connection's errors do not show its connect token.** A gateway's close reason,
    the body of a refused upgrade, and a socket's error are reported with every copy of the
    connect token replaced by `<token>`, as it is and percent-encoded to any depth, and with
-   whatever follows `token=` replaced too. `onAccessEnded` listeners are told the reason the
-   same way. The body of a refused upgrade is now scrubbed before it is cut to 500
+   whatever follows `token=` replaced too. A text that ends inside the token, because its
+   sender cut it, loses the part of the token it holds. `onAccessEnded` listeners are told
+   the reason the same way. The body of a refused upgrade is now scrubbed before it is cut to 500
    characters. **What changes for you:** nothing, unless a gateway or a proxy quoted the
    connect URL back. A failed send's `cause` is still the socket's own exception, unless
    its text held the token.
 5. **Nothing is sent on a WebSocket that opened somewhere else.** If the WebSocket class in
    use followed a redirect and reports another scheme, host, or path in `url`, a hub
-   connection fails with `CrowdyExecError` (`Unavailable`) before any frame is sent, and a
+   connection fails with `CrowdyExecError` (`Unavailable`) before any frame is sent, a
    subscription closes the socket before `connection_init`, reports a `CrowdyRealtimeError`,
-   and connects again. **What changes for you:** nothing with a browser's `WebSocket`,
-   Node's built-in one, or `ws` with its defaults, none of which follows a redirect. A
-   class you pass must not follow redirects.
+   and connects again, and a grid program's host closes the socket before it relays
+   anything. An address you gave as `http:` or `https:` counts as the `ws:` or `wss:`
+   address every socket opens it as. **What changes for you:** nothing with a browser's
+   `WebSocket`, Node's built-in one, or `ws` with its defaults, none of which follows a
+   redirect. A class you pass must not follow redirects.
 
 No new export.
 

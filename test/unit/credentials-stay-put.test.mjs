@@ -33,6 +33,9 @@ const { gotNoAnswer } = await import('../../dist/dropped-read.js');
 const text = await import('../../dist/credential-text.js');
 const { socketWentElsewhere, SOCKET_WENT_ELSEWHERE } = await import('../../dist/no-redirect.js');
 const { RealtimeClient } = await import('../../dist/realtime.js');
+const gridProgram = await import('../../dist/grid-program/index.js');
+const { CrowdyStudioDshTransport } = await import('../../dist/crowdy-dsh/transport.js');
+import { MessageChannel } from 'node:worker_threads';
 
 const APP_TOKEN = 'Zt9'.repeat(21) + 'y';
 /** A connect token with every kind of character a URL encoder escapes. */
@@ -71,7 +74,9 @@ test('bearerProblem refuses exactly what a header cannot carry, and never shows 
   for (const fine of [
     APP_TOKEN,
     `${APP_TOKEN}\n`, // a token read from a file: fetch strips the line break
-    `  ${APP_TOKEN}\t`,
+    `${APP_TOKEN}\r\n \t`,
+    `  ${APP_TOKEN}\t`, // a space at the start is inside the header's value, and travels
+    `\t${APP_TOKEN}`,
     'eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiI0MiJ9.c2ln',
     `${APP_TOKEN}\u00e9`, // Latin-1 travels in a header
     'x',
@@ -82,6 +87,12 @@ test('bearerProblem refuses exactly what a header cannot carry, and never shows 
   for (const [bad, says] of [
     [`${APP_TOKEN}\u0000tail`, /a NUL character/],
     [`${APP_TOKEN}\nsecond-value-read-as-one`, /a line break inside it/],
+    // The token's start is not the header value's start: `Bearer ` comes first. A line
+    // break there is inside the value, and fetch refuses it (review of 18.44.1, Low 1).
+    [`\n${APP_TOKEN}`, /a line break at its start/],
+    [`\r\n${APP_TOKEN}\r\n`, /a line break at its start/],
+    [` \n${APP_TOKEN}`, /a line break at its start/],
+    [`\n${APP_TOKEN}\nmore`, /a line break at its start and a line break inside it/],
     [`${APP_TOKEN}\r\nX-Injected: 1`, /a line break inside it/],
     [`\ufeff${APP_TOKEN}`, /above U\+00FF/],
     [`${APP_TOKEN}\u2028x`, /above U\+00FF/],
@@ -610,4 +621,350 @@ test('a subscription sends no connection_init on a socket that opened somewhere 
   await until('connection_init', () => Elsewhere.instances.at(-1)?.sent.some((m) => m.type === 'connection_init'));
   const init = Elsewhere.instances.at(-1).sent.find((m) => m.type === 'connection_init');
   assert.equal(init.payload.Authorization, `Bearer ${APP_TOKEN}`);
+});
+
+// ---- the review of 18.44.1 -----------------------------------------------------------------------
+
+/** A fetch that does what the platform's does with the headers it is given, then answers. */
+const validatingFetch = (calls) => async (url, init) => {
+  // Throws exactly where fetch throws, with the text Node's fetch gives.
+  new Headers(init?.headers ?? {});
+  calls.push(init);
+  return new Response('{"data":{"__typename":"Query","models":[]},"models":[]}', { status: 200, headers: { 'content-type': 'application/json' } });
+};
+
+test('for every token the check accepts, the real Headers takes the header; for every one it refuses, Headers refuses too', () => {
+  const starts = ['', ' ', '\t', '\n', '\r\n', ' \n', '\u0000', '\ufeff'];
+  const middles = ['', '\n', '\r', '\u0000', ' ', '\t', '\u00e9', '\u0100', '\u2028', '\u0001', '\u007f'];
+  const ends = ['', ' ', '\t', '\n', '\r\n', '\n\n ', '\u0000'];
+  let accepted = 0;
+  let refused = 0;
+  for (const start of starts) {
+    for (const middle of middles) {
+      for (const end of ends) {
+        const token = `${start}${APP_TOKEN.slice(0, 20)}${middle}${APP_TOKEN.slice(20)}${end}`;
+        const takes = () => new Headers({ Authorization: `Bearer ${token}` });
+        if (text.bearerProblem(token) === null) {
+          accepted += 1;
+          assert.doesNotThrow(takes, `the check accepts a token Headers refuses (${JSON.stringify(start)}, ${JSON.stringify(middle)}, ${JSON.stringify(end)})`);
+          assert.doesNotThrow(() => new Headers({ Authorization: text.bearerHeader(token) }));
+        } else {
+          refused += 1;
+          // No wider than fetch: what the check refuses, Headers refuses.
+          assert.throws(takes, undefined, `the check refuses a token Headers takes (${JSON.stringify(start)}, ${JSON.stringify(middle)}, ${JSON.stringify(end)})`);
+        }
+      }
+    }
+  }
+  assert.ok(accepted > 50 && refused > 50, `${accepted} accepted, ${refused} refused`);
+});
+
+test('a token that starts with a line break is refused on all four paths, sent nowhere, counted nowhere, shown nowhere', async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  for (const bad of [`\n${APP_TOKEN}`, `\r\n${APP_TOKEN}\r\n`, `\n${APP_TOKEN}\n`, `\r${APP_TOKEN} \t`]) {
+    const calls = [];
+    const refusedWithoutTheToken = (error) => {
+      assert.ok(error instanceof CrowdyProtocolError, `${JSON.stringify(bad.slice(0, 2))}: ${error?.name}: a request that was never sent`);
+      assert.equal(gotNoAnswer(error), false);
+      assertGone('the error', everythingShown(error), APP_TOKEN);
+      return true;
+    };
+
+    // 1. A GraphQL request.
+    const { client, logged } = clientWithFetch(validatingFetch(calls));
+    t.after(() => client.close());
+    const unreachable = [];
+    client.graphql.setUnreachableHandler(1, (gone) => void unreachable.push(gone));
+    client.setToken(bad);
+    for (let i = 0; i < 3; i += 1) await assert.rejects(client.graphql.query('{ __typename }'), refusedWithoutTheToken);
+    assert.deepEqual(unreachable, [], 'it is not an endpoint that did not answer');
+    assertGone('the log', logged.join('\n'), APP_TOKEN);
+
+    // 2. The balancer-cookie request.
+    globalThis.fetch = validatingFetch(calls);
+    await assert.rejects(new LbCookieStore().primeFromGraphql({ endpoint: 'https://ck.example.test/graphql', token: bad }), refusedWithoutTheToken);
+
+    // 3. The re-discovery question.
+    const warned = [];
+    const rediscover = createBootstrapRediscover({
+      discoveryUrl: 'https://ck.example.test',
+      getToken: () => bad,
+      appId: '7',
+      fetchImpl: validatingFetch(calls),
+      logger: { warn: (message) => warned.push(String(message)) },
+    });
+    assert.equal(await rediscover(), null);
+    assert.match(warned[0], /the request was not sent/);
+    assertGone('the warning', warned.join('\n'), APP_TOKEN);
+
+    // 4. The model catalog request.
+    const transport = new CrowdyStudioDshTransport({}, { apiOrigin: 'https://ck.example.test', getToken: () => bad });
+    await assert.rejects(transport.models('7'), refusedWithoutTheToken);
+    globalThis.fetch = realFetch;
+
+    assert.equal(calls.length, 0, 'nothing was sent on any path');
+  }
+});
+
+test('the scrub finds a token an HTTP client quoted after trimming it', async (t) => {
+  // What Node's fetch says of `Bearer \n<token>\n`: the value with its ends trimmed.
+  const secret = `\r\n${APP_TOKEN}\r\n`;
+  const said = `Headers.append: "Bearer \r\n${APP_TOKEN}" is an invalid header value.`;
+  assertGone('the text', text.withoutSecret(said, secret), APP_TOKEN);
+  const cause = text.causeWithout(new TypeError(said), secret);
+  assertGone('the cause', everythingShown(cause), APP_TOKEN);
+  // A secret that is only white space around fewer than eight characters is not searched for.
+  assert.equal(text.withoutSecret('the cat sat', '\n cat \n'), 'the cat sat');
+  // And a fetch a caller supplies that quotes a trimmed token is scrubbed in the error it becomes.
+  const { client, logged } = clientWithFetch(async (url, init) => {
+    throw new TypeError(`bad header "${init.headers.Authorization.trim()}"`);
+  });
+  t.after(() => client.close());
+  client.setToken(`${APP_TOKEN}\n`);
+  await assert.rejects(client.graphql.query('{ __typename }'), (error) => {
+    assert.ok(error instanceof CrowdyNetworkError);
+    assertGone('the error', everythingShown(error), APP_TOKEN);
+    return true;
+  });
+  assertGone('the log', logged.join('\n'), APP_TOKEN);
+});
+
+test('a text that ends inside the token loses the part of the token it holds', () => {
+  const token = 'q+R/7=' + 'Lm2'.repeat(12);
+  // A close reason holds 123 bytes: a gateway that quotes the bare token cuts it.
+  for (const [said, clean] of [
+    [`no session for ${token.slice(0, 20)}`, 'no session for <token>'],
+    [`no session for ${encodeURIComponent(token).slice(0, 24)}`, 'no session for <token>'],
+    [`no session for ${token.slice(0, 8)}`, 'no session for <token>'],
+    // Fewer than eight characters of it is ordinary text.
+    [`no session for ${token.slice(0, 7)}`, `no session for ${token.slice(0, 7)}`],
+    // The start of the token in the middle of a text is not a cut copy.
+    [`saw ${token.slice(0, 12)} and went on`, `saw ${token.slice(0, 12)} and went on`],
+    ['access ended: app access suspended for user 42', 'access ended: app access suspended for user 42'],
+  ]) {
+    assert.equal(text.withoutConnectToken(said, token), clean);
+  }
+  assert.equal(text.shown(`${'x'.repeat(40)} ${token.slice(0, 30)}`, token, 500), `${'x'.repeat(40)} <token>`);
+});
+
+test('withoutTokenQuery reads the entity and the JSON forms too', () => {
+  for (const [said, clean] of [
+    ['x?a=1&#38;token&#61;abcDEF123"', 'x?a=1&#38;token&#61;<token>"'],
+    ['x&#x3F;token&#x3D;abcDEF123 end', 'x&#x3F;token&#x3D;<token> end'],
+    ['x&#63;token=abcDEF123', 'x&#63;token=<token>'],
+    ['"url":"wss://h/v1/connect?a=1\\u0026token=abcDEF123"', '"url":"wss://h/v1/connect?a=1\\u0026token=<token>"'],
+    ['x\\u003ftoken\\u003dabcDEF123\\u0026b=2', 'x\\u003ftoken\\u003d<token>\\u0026b=2'],
+  ]) {
+    assert.equal(text.withoutTokenQuery(said), clean);
+  }
+});
+
+test('an address given as http or https is the same address as ws or wss, and nothing else is', async (t) => {
+  for (const [asked, url, elsewhere] of [
+    ['http://gw.example.test/v1/connect?token=abc', 'ws://gw.example.test/v1/connect?token=abc', false],
+    ['https://gw.example.test/v1/connect', 'wss://gw.example.test/v1/connect', false],
+    ['https://gw.example.test/v1/connect', 'https://gw.example.test/v1/connect', false],
+    ['https://gw.example.test/v1/connect', 'ws://gw.example.test/v1/connect', true],
+    ['http://gw.example.test/v1/connect', 'wss://gw.example.test/v1/connect', true],
+    ['wss://gw.example.test/v1/connect', 'ws://gw.example.test/v1/connect', true],
+    ['ws://gw.example.test/v1/connect', 'wss://gw.example.test/v1/connect', true],
+    ['http://gw.example.test/v1/connect', 'ws://other.example.test/v1/connect', true],
+  ]) {
+    assert.equal(socketWentElsewhere({ url }, asked), elsewhere, `${asked} -> ${url}`);
+  }
+
+  // Run, with the socket classes a caller has: both rewrite the scheme with no redirect.
+  const gw = await closingGateway();
+  t.after(() => gw.wss.close());
+  const httpUrl = gw.url.replace(/^ws:/, 'http:');
+  for (const [name, Impl] of [['the ws package', WebSocket], ['the built-in socket', globalThis.WebSocket]]) {
+    const before = gw.sockets.length;
+    const connection = await ExecConnection.open(httpUrl, CONNECT_TOKEN, { WebSocket: Impl, callTimeoutMs: 1_000 });
+    await until(`${name} to connect`, () => gw.sockets.length === before + 1);
+    assert.equal(connection.toJSON().open, true, `${name}: a gateway address given as http: connects`);
+    connection.close();
+  }
+});
+
+test('a subscription socket is judged by the address it was sent to, also when the client has moved since', async (t) => {
+  const sockets = [];
+  let realtime;
+  class Moving {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.sent = [];
+      this.closedWith = null;
+      sockets.push(this);
+      // Between the dial and the open the client's address moves, as a re-discovery or a
+      // server's word moves it.
+      realtime.wsUrl = 'wss://ck-moved.example.test/graphql';
+      setTimeout(() => {
+        this.readyState = 1;
+        this.onopen?.({});
+      }, 0);
+    }
+    send(data) {
+      const message = JSON.parse(data);
+      this.sent.push(message);
+      if (message.type === 'connection_init') this.onmessage?.({ data: JSON.stringify({ type: 'connection_ack' }) });
+    }
+    close(code = 1000, reason = '') {
+      this.readyState = 3;
+      this.closedWith = code;
+      this.onclose?.({ code, reason, wasClean: true });
+    }
+  }
+  const errors = [];
+  realtime = new RealtimeClient(
+    { wsUrl: 'wss://ck-api.example.test/graphql', webSocketImpl: Moving, retryAttempts: 0, binaryTransport: false },
+    { getToken: () => APP_TOKEN, onChange: () => () => {} },
+  );
+  const off = realtime.subscribe({ error: (e) => errors.push(e) }, '7');
+  t.after(() => {
+    off();
+    realtime.close();
+  });
+  await until('connection_init', () => sockets[0]?.sent.some((m) => m.type === 'connection_init'));
+  assert.equal(sockets[0].url, 'wss://ck-api.example.test/graphql');
+  assert.equal(sockets[0].closedWith, null, 'a socket that opened where it was sent is not closed');
+  assert.equal(errors.some((e) => String(e?.message).includes('another address')), false);
+});
+
+// ---- the grid-program host ------------------------------------------------------------------------
+
+function gridHost(t, options) {
+  const { port1, port2 } = new MessageChannel();
+  const replies = [];
+  port2.on('message', (m) => replies.push(m));
+  const map = new Map();
+  const refused = [];
+  const host = new gridProgram.GridProgramHost({
+    port: {
+      postMessage: (m) => port1.postMessage(m),
+      addEventListener: (_type, l) => {
+        const w = (data) => l({ data });
+        map.set(l, w);
+        port1.on('message', w);
+      },
+      removeEventListener: (_type, l) => port1.off('message', map.get(l)),
+      start: () => {},
+    },
+    appId: '7',
+    gridId: '42',
+    graphqlUrl: 'https://ck.example.test/graphql',
+    graphqlWsUrl: 'wss://ck.example.test/graphql',
+    onRefused: (reason) => refused.push(reason),
+    ...options,
+  });
+  t.after(() => {
+    host.stop?.();
+    port1.close();
+    port2.close();
+  });
+  return { host, send: (m) => port2.postMessage(m), replies, refused };
+}
+const GRID_TOKEN = 'Gd5'.repeat(21) + 'k';
+const minted = (token) => async () => ({
+  token,
+  expiresAt: new Date(Date.now() + 600_000).toISOString(),
+  low: { x: '4', y: '0', z: '0' },
+  high: { x: '4', y: '0', z: '0' },
+});
+
+test('a grid program is never told its host\'s grid token by a failed request', async (t) => {
+  // 1. A grid token that cannot travel: refused before fetch, and the program hears a fixed text.
+  const calls = [];
+  const bad = gridHost(t, { mintToken: minted(`\n${GRID_TOKEN}\n`), fetchImpl: validatingFetch(calls) });
+  await bad.host.start();
+  bad.send({ t: 'http', id: 1, body: JSON.stringify({ query: '{ me { userId } }' }) });
+  await until('the reply', () => bad.replies.some((m) => m.id === 1));
+  const refusal = bad.replies.find((m) => m.id === 1);
+  assert.equal(refusal.t, 'http-error');
+  assert.equal(refusal.message, 'the host could not send the request: its grid token cannot travel in an HTTP header');
+  assert.equal(calls.length, 0);
+  assertGone('what the program was told', JSON.stringify(bad.replies), GRID_TOKEN);
+
+  // 2. A fetch that quotes the header in its error: the program hears it without the token.
+  const quoting = gridHost(t, {
+    mintToken: minted(GRID_TOKEN),
+    fetchImpl: async (url, init) => {
+      throw new TypeError(`could not send "${init.headers.authorization}" to ${url}`);
+    },
+  });
+  await quoting.host.start();
+  quoting.send({ t: 'http', id: 2, body: JSON.stringify({ query: '{ me { userId } }' }) });
+  await until('the reply', () => quoting.replies.some((m) => m.id === 2));
+  const failure = quoting.replies.find((m) => m.id === 2);
+  assert.equal(failure.t, 'http-error');
+  assert.equal(failure.message, 'could not send "Bearer <token>" to https://ck.example.test/graphql');
+  assertGone('what the program was told', JSON.stringify(quoting.replies), GRID_TOKEN);
+
+  // 3. An ordinary failure reaches the program as it did.
+  const plain = gridHost(t, {
+    mintToken: minted(GRID_TOKEN),
+    fetchImpl: async () => {
+      throw new TypeError('fetch failed');
+    },
+  });
+  await plain.host.start();
+  plain.send({ t: 'http', id: 3, body: JSON.stringify({ query: '{ me { userId } }' }) });
+  await until('the reply', () => plain.replies.some((m) => m.id === 3));
+  assert.deepEqual(plain.replies.find((m) => m.id === 3), { t: 'http-error', id: 3, message: 'fetch failed' });
+});
+
+test('a grid program\'s socket that opened somewhere else is closed before the grid token is sent on it', async (t) => {
+  const sockets = [];
+  const socketClass = (reports) =>
+    class {
+      constructor(url, protocol) {
+        this.url = reports ?? url;
+        this.protocol = protocol;
+        this.sent = [];
+        this.closed = false;
+        sockets.push(this);
+        setTimeout(() => this.onopen?.({}), 0);
+      }
+      send(data) {
+        this.sent.push(JSON.parse(data));
+      }
+      close() {
+        this.closed = true;
+        this.onclose?.({ code: 1000, reason: '' });
+      }
+    };
+  const open = { t: 'ws-open', sid: 1, protocols: [gridProgram.GRID_PROGRAM_WS_PROTOCOL] };
+  const init = { t: 'ws-send', sid: 1, data: JSON.stringify({ type: 'connection_init', payload: { Authorization: 'placeholder' } }) };
+
+  const elsewhere = gridHost(t, { mintToken: minted(GRID_TOKEN), WebSocketImpl: socketClass('wss://elsewhere.example.test/graphql') });
+  await elsewhere.host.start();
+  elsewhere.send(open);
+  await until('the refusal', () => elsewhere.replies.some((m) => m.t === 'ws-closed'));
+  assert.deepEqual(elsewhere.replies.filter((m) => m.sid === 1), [{ t: 'ws-closed', sid: 1, code: 4400, reason: 'refused' }], 'the program is never told the socket opened');
+  assert.equal(sockets[0].closed, true);
+  elsewhere.send(init);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(sockets[0].sent, [], 'no connection_init, so no grid token, went to it');
+  assert.equal(elsewhere.refused.length, 1);
+  assert.match(elsewhere.refused[0], /opened at another address/);
+
+  // The same class reporting the address it was given is used as before, also when the
+  // host was given an https address, which a socket opens as wss.
+  for (const [given, reports] of [['wss://ck.example.test/graphql', undefined], ['https://ck.example.test/graphql', 'wss://ck.example.test/graphql']]) {
+    const before = sockets.length;
+    const fine = gridHost(t, { mintToken: minted(GRID_TOKEN), graphqlWsUrl: given, WebSocketImpl: socketClass(reports) });
+    await fine.host.start();
+    fine.send(open);
+    await until('the open', () => fine.replies.some((m) => m.t === 'ws-opened'));
+    fine.send(init);
+    await until('connection_init', () => sockets[before].sent.length === 1);
+    assert.equal(sockets[before].sent[0].payload.Authorization, `Bearer ${GRID_TOKEN}`);
+  }
 });
