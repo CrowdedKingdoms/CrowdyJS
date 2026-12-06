@@ -1532,6 +1532,10 @@ type App {
   The most speakers whose webcam video one player's game may name in its speaker list: the app's maxVideoSpeakers, else 32. Video the list leaves out is neither sent nor billed; a player whose game sends no list receives every camera in range.
   """
   effectiveMaxVideoSpeakers: Int!
+  """
+  Whether the fleet session that carries a player is told when that player's app state is written (a player-changed notice with what 8). False unless the app turned it on: a notice does not say who wrote, so a game server would be told of its own saves. playerChanges answers appStateChangedAt either way. Set with updateApp (manage_apps).
+  """
+  appStateNotices: Boolean!
   """Timestamp when the app was created."""
   createdAt: DateTime!
   """Timestamp when the app was last updated."""
@@ -3269,6 +3273,88 @@ type MinecraftChallenge {
 }
 
 """
+Where one ticket stands in the sign-in line: how many are ahead, the wait estimated now, and whether to try the sign-in.
+"""
+type SignInQueuePlace {
+  """
+  How many are ahead of this sign-in. 0 when its turn has come, and for an expired ticket.
+  """
+  place: Int!
+  """
+  The platform's estimate, now, of the wait until this sign-in's turn, in milliseconds. It can grow: the line moves at what the platform is taking. 0 when the turn has come.
+  """
+  estimatedWaitMs: Int!
+  """
+  True when the turn has come: try the sign-in now, with the ticket. A turn is kept for one minute.
+  """
+  ready: Boolean!
+  """
+  True when the ticket is no longer good: it was used for a sign-in, its turn passed more than a minute ago, the sign-in holds a newer ticket, or it is not a ticket. Sign in without it: a new one is handed out if there is still a wait.
+  """
+  expired: Boolean!
+}
+
+"""An API instance, as the sign-in line hears from it."""
+type SignInQueueInstance {
+  """The instance: its host, process and a random tag."""
+  id: String!
+  """Sign-ins a second it says it can take."""
+  ratePerSecond: Float!
+  """
+  Checks of a Minecraft account a second it may ask of Mojang. 0 while it is backing off after Mojang refused it.
+  """
+  mojangRatePerSecond: Float!
+  """Milliseconds since it was last heard from."""
+  heardMsAgo: Int!
+}
+
+"""
+An organization's own line: its players waiting because it is over its sign-ins a minute.
+"""
+type SignInQueueOrganization {
+  """The organization."""
+  orgId: BigInt!
+  """How many wait in it."""
+  length: Int!
+  """
+  Sign-ins a second it moves at: the organization's sign-ins a minute, over 60.
+  """
+  ratePerSecond: Float!
+}
+
+"""
+The sign-in line of this tier, for an operator: whether it is on, how long it is, how fast it moves, and who is heard from.
+"""
+type SignInQueueState {
+  """
+  Whether the line is switched on (setSignInQueue). Off, sign-in behaves as it did before there was a line.
+  """
+  enabled: Boolean!
+  """
+  Whether the instance that answered reaches the shared store. False, that instance signs players in without a line until it does.
+  """
+  reachable: Boolean!
+  """How many sign-ins wait in the line for the tier."""
+  length: Int!
+  """
+  Sign-ins a second the line moves at: the sum of what the instances heard from in the last five seconds say they can take.
+  """
+  ratePerSecond: Float!
+  """How many Minecraft sign-ins wait for Mojang's check."""
+  mojangLength: Int!
+  """
+  Checks a second the instances may ask of Mojang between them. 0 while every instance is backing off.
+  """
+  mojangRatePerSecond: Float!
+  """The instances heard from in the last five seconds."""
+  instances: [SignInQueueInstance!]!
+  """
+  The organizations whose own line somebody waits in, at most 256 of them.
+  """
+  organizations: [SignInQueueOrganization!]!
+}
+
+"""
 A third-party game hosted on Crowdy Games (2026-09-13). Reached at launchUrl -- https://<games host>/<slug>/, a first-party shell page -- while its bundle executes on contentOrigin, https://<slug>.<content host>, an origin of its own. One row per app; the slug is global on the tier.
 """
 type HostedGame {
@@ -4564,6 +4650,245 @@ type CrmBackfillPreview {
 type CrmBackfillResult {
   organizations: Int!
   records: Int!
+}
+
+"""
+The seat one player holds in an app. A player the answer leaves out holds no seat and never has. `seated` is the question a game server asks: true while the seat's plan is ACTIVE or GRACE.
+"""
+type PlayerSeat {
+  """The player (BigInt as a decimal string)."""
+  userId: BigInt!
+  """
+  Whether the seat admits the player now. False for a seat whose plan has ended or been revoked: the player is one whose seat ran out, not one who never had a seat.
+  """
+  seated: Boolean!
+  """The state of the seat's plan."""
+  state: SeatState!
+  """The plan the seat belongs to (BigInt as a decimal string)."""
+  planId: BigInt!
+  """The seat within its plan, from 1."""
+  seatNo: Int!
+  """
+  The end of the period paid for. After it the plan is in GRACE or has ended.
+  """
+  paidThrough: DateTime
+  """
+  When the seat stops admitting the player unless the plan renews first. Ask again at or after this time.
+  """
+  accessUntil: DateTime
+}
+
+"""
+The state of a seat plan, and so of every seat in it. A seat admits its player while the plan is ACTIVE or GRACE. Ending a plan never changes the player's account or sign-in.
+"""
+enum SeatState {
+  """Paid for now."""
+  ACTIVE
+  """
+  The renewal date has passed and the seller is still retrying the payment. Seats still admit their players.
+  """
+  GRACE
+  """
+  The plan is over: it was cancelled and its paid period ran out, a renewal failed for good, or the seller ended it.
+  """
+  ENDED
+  """
+  The payment was refunded or lost in a dispute, or an admin revoked the plan.
+  """
+  REVOKED
+}
+
+"""
+What a checkout for a seat plan starts with. Put `checkoutRef` in the `custom` data of the seat package when you add it to the seller's basket, under the key `customKey`. Keep `planKey` for a buyer who has no account: it is the only way that buyer manages the plan, and it is returned this once.
+"""
+type SeatCheckout {
+  """
+  The reference the seller returns with its payment events. It is not a secret. Send it as the package's custom data: `{ "ck_checkout": "<checkoutRef>" }`.
+  """
+  checkoutRef: String!
+  """
+  The key of the basket's custom data that carries `checkoutRef`: ck_checkout.
+  """
+  customKey: String!
+  """
+  The secret that manages the plan this checkout pays for (seatPlans, issueSeatCode, releaseSeat). Never send it to the seller or put it in a URL the seller sees. Not needed when the checkout named a holder.
+  """
+  planKey: String!
+}
+
+"""
+One seat of a plan, as its holder sees it. It says whether the seat is taken, never by whom: a seat code tells the buyer nothing about the player who used it.
+"""
+type SeatPlanSeat {
+  """The seat within its plan, from 1."""
+  seatNo: Int!
+  """Whether a player holds the seat."""
+  taken: Boolean!
+  """Whether the player who holds it is the plan's own holder."""
+  takenByHolder: Boolean!
+  """
+  Whether an unused code for the seat is out. The code itself is shown only when it is made.
+  """
+  codeOutstanding: Boolean!
+  """When the unused code stops working."""
+  codeExpiresAt: DateTime
+  """
+  When the holder may next free this seat. Null: now. A seat can be freed 30 days after it was last freed.
+  """
+  movableAt: DateTime
+}
+
+"""A seat plan as its holder sees it: its state, its dates and its seats."""
+type SeatPlan {
+  """The plan (BigInt as a decimal string)."""
+  planId: BigInt!
+  state: SeatState!
+  """The end of the period paid for."""
+  paidThrough: DateTime
+  """When the seats stop admitting their players unless it renews."""
+  accessUntil: DateTime
+  """
+  Whether the buyer has asked the seller to cancel. The seats stay to the end of the period paid for.
+  """
+  cancelPending: Boolean!
+  seats: [SeatPlanSeat!]!
+}
+
+"""
+A new seat code. It is shown this once: asking again for the same seat makes a new code and ends this one.
+"""
+type SeatCode {
+  """
+  The code a player types, 16 letters and digits in four groups. Case, spaces and dashes do not matter when it is redeemed.
+  """
+  code: String!
+  seatNo: Int!
+  """When the code stops working if unused."""
+  expiresAt: DateTime!
+}
+
+"""One payment the seller reported for a seat plan."""
+type SeatPlanPayment {
+  """The seller's transaction id."""
+  transactionId: String!
+  paidAt: DateTime!
+  """The end of the period this payment bought."""
+  periodEnd: DateTime!
+  """
+  Where `periodEnd` comes from: provider (the seller's next payment date), estimate (one month after the payment, until the seller says) or manual.
+  """
+  periodSource: String!
+  """paid, disputed, refunded or chargeback."""
+  status: String!
+  statusAt: DateTime!
+  amount: String
+  currency: String
+  methodName: String
+}
+
+"""One seat of a plan, with the account that holds it."""
+type SeatPlanSeatRecord {
+  seatNo: Int!
+  userId: BigInt
+  assignedAt: DateTime
+  releasedAt: DateTime
+  codeOutstanding: Boolean!
+  codeExpiresAt: DateTime
+}
+
+"""One row of a seat plan's audit trail."""
+type SeatPlanEvent {
+  at: DateTime!
+  """
+  What happened: the seller's event type, or seat_redeemed, seat_code_issued, seat_released, plan_granted_by_hand and the like.
+  """
+  kind: String!
+  seatNo: Int
+  userId: BigInt
+  """Who did it: tebex, org_token:<id> or user:<id>."""
+  actor: String!
+  detail: String
+}
+
+"""
+A seat plan in full, for an admin: the purchase, its payments, its seats with the accounts that hold them, and its audit trail (the newest 200 rows).
+"""
+type SeatPlanRecord {
+  appId: BigInt!
+  planId: BigInt!
+  """tebex or manual."""
+  provider: String!
+  """
+  The seller's subscription reference, or the transaction id of a single payment.
+  """
+  providerRef: String!
+  packageId: BigInt
+  state: SeatState!
+  seatCount: Int!
+  recurring: Boolean!
+  holderUserId: BigInt
+  checkoutRef: String
+  paidThrough: DateTime
+  accessUntil: DateTime
+  """ended, refunded or chargeback, once one of them applies."""
+  endReason: String
+  cancelRequestedAt: DateTime
+  cancelAbortedAt: DateTime
+  providerEndedAt: DateTime
+  revokedAt: DateTime
+  revokedReason: String
+  """Whether it was bought with the seller's test payment method."""
+  testPayment: Boolean!
+  createdAt: DateTime!
+  payments: [SeatPlanPayment!]!
+  seats: [SeatPlanSeatRecord!]!
+  events: [SeatPlanEvent!]!
+}
+
+"""A Tebex package that sells seats."""
+type TebexSeatPackage {
+  """The package's id in Tebex."""
+  packageId: BigInt!
+  """The app its seats are for."""
+  appId: BigInt!
+  """The seats one unit of the package grants."""
+  seats: Int!
+  active: Boolean!
+}
+
+"""One stored Tebex webhook event. Nothing about the buyer is kept."""
+type TebexWebhookEvent {
+  eventId: String!
+  eventType: String!
+  eventAt: DateTime
+  receivedAt: DateTime!
+  """
+  received (being applied), then applied, ignored or failed, with the reason.
+  """
+  outcome: String!
+  transactionId: String
+  recurringReference: String
+  appId: BigInt
+  planId: BigInt
+}
+
+"""Operator only. The Tebex webhook's state in this environment."""
+type TebexSeatsStatus {
+  """
+  Whether a webhook secret is configured. Without one every delivery is refused.
+  """
+  configured: Boolean!
+  webhookEnabled: Boolean!
+  acceptTestPayments: Boolean!
+  """
+  What is done with a sender address that is not one of Tebex: off, log or enforce.
+  """
+  addressCheck: String!
+  allowedAddresses: [String!]!
+  packages: [TebexSeatPackage!]!
+  eventsLast24Hours: Int!
+  failedLast7Days: Int!
+  lastEventAt: DateTime
 }
 
 type ServiceQuota {
@@ -9239,6 +9564,17 @@ type Query {
     appId: BigInt!
   ): AppComputeBudgetInfo @requiresPermission(scope: "app", permission: "manage_apps", scopeArg: "appId")
   """
+  Where sign-ins stand in the line, for the tickets a refused sign-in was handed (extensions.queue.ticket of a PLATFORM_BUSY answer from mintManagedPlayerToken, exchangeManagedPlayerAssertion or signInWithMinecraft). Use it to show a player their place and wait without trying the sign-in again: it attempts nothing, and costs the platform far less than a sign-in. Answers in the order asked, for at most 1000 tickets a call (BAD_REQUEST past that). When ready is true, try the sign-in with the ticket. When expired is true, try the sign-in without it. A string that is not a ticket answers as an expired one. Needs no credential: a ticket says nothing about who it is for, and is good only for the sign-in it was handed to. An org token, a session or no bearer at all may call it. Reads are counted by network address, in tickets: a game server can read the places of thousands of waiting players every second, and a string the platform did not sign counts for many tickets. An address past its count is refused RATE_LIMITED with extensions.retryAfterMs, the time to wait before asking again.
+  """
+  signInQueue(
+    """The tickets, at most 1000."""
+    tickets: [String!]!
+  ): [SignInQueuePlace!]!
+  """
+  OPERATOR ONLY. The sign-in line of this tier: whether it is on, how many wait, how fast it moves, the instances heard from, and the organizations whose own line somebody waits in.
+  """
+  signInQueueState: SignInQueueState! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
   OPERATOR: where the erasure of a deleted account stands (what deleting it erases, app by app), or null if none was asked for. While a legal hold defers it, preservedIdentity carries what the account row said before it was blanked.
   """
   accountErasure(
@@ -9606,6 +9942,31 @@ type Query {
   Operator only. The organizations the CRM backfill would add, and those it leaves out with why (BIZ-028 Q12). Holds owners' email addresses: for the operator only.
   """
   crmBackfillPreview: CrmBackfillPreview! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
+  The seat check: for up to 1,000 players of one app, the seat each holds. A game server asks it when a player joins and again at or after the answer's accessUntil, or every few minutes for the players it carries, since a refund ends a seat at once. A player who is left out holds no seat. `seated` is true while the seat's plan is ACTIVE or GRACE. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT for more than 1,000 ids.
+  """
+  playerSeats(
+    """One of the organization's apps (BigInt as a decimal string)."""
+    appId: BigInt!
+    """The players to ask about (BigInt as decimal strings), at most 1,000."""
+    userIds: [BigInt!]!
+  ): [PlayerSeat!]!
+  """
+  The seat plans a holder manages, newest first: by holderUserId, the plans that account holds, or by planKey, the plan that key manages. Give exactly one. The answer is empty until the seller's payment event has arrived, so a join page asks again every few seconds after its buyer returns from checkout. Seats are shown as taken or free, never with the player who holds them. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT with neither or both.
+  """
+  seatPlans(appId: BigInt!, holderUserId: BigInt, planKey: String): [SeatPlan!]!
+  """
+  For support: seat plans in full, with their payments, the accounts in their seats and their audit trail. Find them by planId, by providerRef (the seller's subscription reference or a transaction id, as on the buyer's receipt) or by userId (a player who holds a seat or a plan). Give exactly one. An admin of the app's organization, with a session holding manage_players, or a Crowded Kingdoms operator. Refused FORBIDDEN otherwise.
+  """
+  seatPlanRecords(appId: BigInt!, planId: BigInt, providerRef: String, userId: BigInt): [SeatPlanRecord!]!
+  """
+  Operator only. The Tebex webhook in this environment: whether a secret is configured, its switches, the sender address check, the packages that sell seats, and how many events arrived and failed.
+  """
+  tebexSeatsStatus: TebexSeatsStatus! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
+  Operator only. Stored Tebex webhook events, newest first. With onlyUnapplied, those that failed, were ignored or are still marked received.
+  """
+  tebexWebhookEvents(limit: Int = 50, onlyUnapplied: Boolean = false): [TebexWebhookEvent!]! @requiresPermission(scope: "operator", permission: "is_operator")
   """
   Lists the org-scoped quota rules explicitly configured for an organization (excludes app-, tier-, and free-tier-default quotas). Use `effectiveQuota` to resolve the limit actually applied for a given metric. Requires the 'view_usage' org permission.
   """
@@ -11037,7 +11398,7 @@ type Mutation {
     input: CreateAppInput!
   ): App! @requiresPermission(scope: "org", permission: "manage_apps", scopeArg: "input.orgId")
   """
-  Update mutable fields of an existing app (name, description, visibility, status, metadata, wildernessWritesOpen, claimOwnerKeys, replayLoggingEnabled, replayLoggingRecordsMedia, replayLoggingRecordsVoice, replayLoggingRecordsVideo, minPlayerAge, idleTimeoutSeconds, maxVoiceSpeakers, maxVideoSpeakers); only fields present in the input are changed. Turning replayLoggingEnabled on is refused with INPUT_LOG_FUNDS_NEEDED unless the org's wallet can spend at least the projected cost of keeping one retention period of the app's recent traffic (extensions.requiredMicrousd and spendableMicrousd say how much), or the org is billing-exempt; recordings already kept go on billing after it is turned off, until they age out. Turning it off is refused with SAFETY_LOG_REQUIRED while the app admits players under 18. Requires the 'manage_apps' permission on the app (resolved via its org); super admins bypass. Use this to publish (status=LIVE), change visibility (PUBLIC lists the app in the marketplace), or restore an archived app (status back to DRAFT/LIVE); a restore counts against the cap of 10 apps for an organization without a funded wallet or auto-billing (APP_LIMIT_REACHED). Throws if the app id does not exist.
+  Update mutable fields of an existing app (name, description, visibility, status, metadata, wildernessWritesOpen, claimOwnerKeys, replayLoggingEnabled, replayLoggingRecordsMedia, replayLoggingRecordsVoice, replayLoggingRecordsVideo, minPlayerAge, idleTimeoutSeconds, maxVoiceSpeakers, maxVideoSpeakers, appStateNotices); only fields present in the input are changed. Turning replayLoggingEnabled on is refused with INPUT_LOG_FUNDS_NEEDED unless the org's wallet can spend at least the projected cost of keeping one retention period of the app's recent traffic (extensions.requiredMicrousd and spendableMicrousd say how much), or the org is billing-exempt; recordings already kept go on billing after it is turned off, until they age out. Turning it off is refused with SAFETY_LOG_REQUIRED while the app admits players under 18. Requires the 'manage_apps' permission on the app (resolved via its org); super admins bypass. Use this to publish (status=LIVE), change visibility (PUBLIC lists the app in the marketplace), or restore an archived app (status back to DRAFT/LIVE); a restore counts against the cap of 10 apps for an organization without a funded wallet or auto-billing (APP_LIMIT_REACHED). Throws if the app id does not exist.
   """
   updateApp(
     """Numeric id of the app to update."""
@@ -11903,6 +12264,13 @@ type Mutation {
   """
   signInWithMinecraft(input: SignInWithMinecraftInput!): AppTokenResponse!
   """
+  OPERATOR ONLY. Switch the sign-in line of this tier on or off, at once and without a deploy. Off, a sign-in that cannot be taken is refused PLATFORM_BUSY with retryAfterMs and no queue, and an organization over its sign-ins a minute is refused RATE_LIMITED: what happened before there was a line. The places held when it is switched off are not kept. The switch stays as set until it is set again. Refused with SERVICE_UNAVAILABLE on an instance that has no shared store.
+  """
+  setSignInQueue(
+    """True switches the line on, false off."""
+    enabled: Boolean!
+  ): SignInQueueState! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
   OPERATOR: erase the player-side content of a deleted account, as a deletion does: one deleted before account erasure existed (2026-10-23), or one whose erasure stopped after its retries (its attempts start again). Refused for an account that is not deleted. A legal hold defers it.
   """
   requestAccountErasure(
@@ -12330,6 +12698,58 @@ type Mutation {
     """
     orgId: ID
   ): CrmBackfillResult! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
+  Gives a player the seat a code names: what a game server calls when a player types a seat code. The code is used up and the seat is the player's until its plan ends or its holder frees it. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. NOT_FOUND for a code that does not work, whatever the reason (mistyped, used, replaced, expired, or its plan has ended): the answer does not say which. CONFLICT when the player already holds a seat that admits them; the code is then not looked at and stays unused. RATE_LIMITED after five wrong codes for the same player in 15 minutes. BAD_USER_INPUT when userId is not an account.
+  """
+  redeemSeatCode(
+    appId: BigInt!
+    """The player who typed the code (BigInt as a decimal string)."""
+    userId: BigInt!
+    """
+    The code as the player typed it. Case, spaces and dashes do not matter.
+    """
+    code: String!
+  ): PlayerSeat!
+  """
+  Starts a checkout for a seat plan, before the buyer is sent to the seller. The answer's checkoutRef goes in the seat package's custom data, and the seller's payment event brings it back, which is how the plan finds its holder. With holderUserId (a purchase made in the game) that account holds the plan and takes its first seat when the payment arrives. Without it (a purchase on the web) the plan is managed with the answer's planKey. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT when holderUserId is not an account.
+  """
+  beginSeatCheckout(
+    appId: BigInt!
+    """The buyer's own account, when the buyer is a signed-in player."""
+    holderUserId: BigInt
+  ): SeatCheckout!
+  """
+  Makes a code for a free seat of a plan, to give to a player. The code is returned this once and works for 30 days or until the plan ends. Asking again for the same seat makes a new code and ends the earlier one. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. A server names the plan's holder (holderUserId) or its planKey; an admin needs neither. NOT_FOUND for a plan or seat that is not this app's or that the holder or key does not manage. CONFLICT for a seat that is taken, and for a plan that is not ACTIVE or GRACE.
+  """
+  issueSeatCode(input: SeatOfPlanInput!): SeatCode!
+  """
+  Frees a seat, so its plan's holder can give it to another player. The player who held it keeps their account and loses the seat at once. A holder may free the same seat again 30 days later; an admin at any time. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. A server names the plan's holder (holderUserId) or its planKey. NOT_FOUND for a plan or seat the caller does not manage. CONFLICT for a seat that is already free, and for one moved less than 30 days ago (the message gives the date).
+  """
+  releaseSeat(input: SeatOfPlanInput!): SeatPlan!
+  """
+  For support: grants a seat plan by hand, paid through the instant given, or gives more time to one granted earlier (planId). It behaves as a bought plan does and has no renewal. An admin of the app's organization (manage_players) or an operator; recorded in the plan's audit trail with the reason. BAD_USER_INPUT for seats outside 1 to 100, a paidThrough that is not in the future, or a holderUserId that is not an account.
+  """
+  grantSeatPlan(input: GrantSeatPlanInput!): SeatPlanRecord!
+  """
+  For support: revokes a seat plan, whatever the seller says of it, or lifts an earlier revocation. Its seats stop admitting their players at once; their accounts are untouched. An admin of the app's organization (manage_players) or an operator; recorded with the reason. NOT_FOUND for a plan that is not this app's.
+  """
+  setSeatPlanRevoked(input: SetSeatPlanRevokedInput!): SeatPlanRecord!
+  """
+  For support: puts an account in a seat by hand, replacing whoever held it, or frees the seat (userId null), without the holder's 30 day wait. An admin of the app's organization (manage_players) or an operator; recorded with the reason. NOT_FOUND for a plan or seat that is not this app's, CONFLICT when the account already holds another seat of the plan, BAD_USER_INPUT when userId is not an account.
+  """
+  assignSeat(input: AssignSeatInput!): SeatPlanRecord!
+  """
+  Operator only. Sets the Tebex webhook's switches: webhookEnabled (off refuses deliveries with 503, so Tebex sends them again later) and acceptTestPayments (off ignores payments made with Tebex's Test Payments method, as a production environment must). Recorded in tebex_changes with the reason.
+  """
+  setTebexSeats(input: SetTebexSeatsInput!): TebexSeatsStatus! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
+  Operator only. Says which Tebex package sells seats: its id in Tebex, the app the seats are for, and the seats one unit grants. A payment for a package that is not mapped changes nothing and is stored, so it can be applied afterwards with reprocessTebexEvent. A plan keeps the seat count it was made with. Recorded in tebex_changes with the reason. BAD_USER_INPUT for seats outside 1 to 100 and for an app that does not exist.
+  """
+  setTebexSeatPackage(input: SetTebexSeatPackageInput!): TebexSeatPackage! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
+  Operator only. Applies a stored Tebex event again and answers its outcome: for one that failed, or one that was ignored before its package was mapped. Applying an event that was already applied changes nothing. NOT_FOUND for an id that was never stored.
+  """
+  reprocessTebexEvent(eventId: String!): String! @requiresPermission(scope: "operator", permission: "is_operator")
   """
   Creates or updates a quota enforcement rule (idempotent upsert keyed by org/app/tier + metric + period) and returns it. Scope is inferred from the input ids: an app-scoped rule requires the 'manage_quotas' app permission, an org-scoped rule requires the 'manage_quotas' org permission, and a global rule (no org/app/tier) requires super admin. Changes which limit `effectiveQuota` resolves for the metric; does not retroactively alter past usage.
   """
@@ -13275,7 +13695,7 @@ input CreateOrgTokenInput {
   """Optional expiry timestamp; omit for a non-expiring token."""
   expiresAt: DateTime
   """
-  What the token may do: 'players:mint' and 'players:manage' (org-managed players), 'fleet:session' (its game servers' fleet sessions and hub connections, and their read of when the players they carry last changed, playerChanges), in any combination. Omit for a token with no scope, which can do nothing.
+  What the token may do: 'players:mint' and 'players:manage' (org-managed players), 'fleet:session' (its game servers' fleet sessions and hub connections, and their read of when the players they carry last changed, playerChanges), 'seats:manage' (seat plans in its apps: the seat check playerSeats, redeemSeatCode, beginSeatCheckout, seatPlans, issueSeatCode and releaseSeat), in any combination. Omit for a token with no scope, which can do nothing.
   """
   scopes: [String!]
   """
@@ -13422,6 +13842,10 @@ input UpdateAppInput {
   The most speakers whose webcam video one player's game may name in its speaker list: 1 to 32. A longer list is refused. null returns the app to 32. The realtime servers apply it within about 15 seconds, to lists already sent too. Omit to leave unchanged.
   """
   maxVideoSpeakers: Int
+  """
+  Tell the fleet session that carries a player when that player's app state is written (true), or do not (false, the default). With it on, every write of a carried player's app state (updateUserAppState, deleteUserAppState, a hub's players.set_state) sends that session a player-changed notice with what 8, at most one a second for a player. A notice does not say who wrote, so a game server that saves the state of the players it carries is told of its own saves: turn it on when something other than that server writes a player's state, and expect a notice for each of the server's own writes too. playerChanges answers appStateChangedAt whatever this says, and changes to teams, channels, contacts, blocks and communication settings notify whatever this says. Takes effect within about 30 seconds. Omit, or send null, to leave unchanged.
+  """
+  appStateNotices: Boolean
 }
 
 input AdmitAppCodeInput {
@@ -13543,6 +13967,10 @@ input MintManagedPlayerTokenInput {
   The region the player lives in, ISO 3166-2 within country (such as UA-30). Required in a country Crowded Kingdoms checks by region (territoryPolicies lists its regions): without it, or in a blocked region, the player is refused TERRITORY_NOT_SUPPORTED. Checked at each sign-in, not stored.
   """
   region: String
+  """
+  The ticket a refused try of this sign-in was handed: extensions.queue.ticket of a PLATFORM_BUSY answer. Send it with the next try of the same sign-in (the same organization, app and player). Optional: the platform keeps the place of a sign-in itself while its ticket is good, so a try without the ticket stands in the same place. A ticket of another sign-in, a used one and an expired one are ignored. Read the place without trying the sign-in with signInQueue(tickets).
+  """
+  queueTicket: String
 }
 
 input ProvisionManagedPlayersInput {
@@ -13643,6 +14071,10 @@ input ExchangeManagedPlayerAssertionInput {
   The compact JWS your organization signed for this player (header alg EdDSA, ES256 or RS256 with a registered kid; claims iss, aud, sub, iat, exp at most 300 s after iat, a fresh jti, and optionally gamertag). Use each once.
   """
   assertion: String!
+  """
+  The ticket a refused try of this sign-in was handed: extensions.queue.ticket of a PLATFORM_BUSY answer. Send it with the next try of the same sign-in (the same organization, app and player). Optional: the platform keeps the place of a sign-in itself while its ticket is good, so a try without the ticket stands in the same place. A ticket of another sign-in, a used one and an expired one are ignored. Read the place without trying the sign-in with signInQueue(tickets).
+  """
+  queueTicket: String
 }
 
 """The app to open a fleet session in."""
@@ -14231,6 +14663,10 @@ input SignInWithMinecraftInput {
   The documents the player accepted in game: every one playerLegalDocuments and appRequiredDocuments(appId) name, at those versions. They are recorded with method IN_GAME.
   """
   acceptedDocuments: [AcceptedDocumentInput!]!
+  """
+  The ticket a refused try of this sign-in was handed: extensions.queue.ticket of a PLATFORM_BUSY answer. Send it with the next try of the same sign-in (the same organization, app and player). Optional: the platform keeps the place of a sign-in itself while its ticket is good, so a try without the ticket stands in the same place. A ticket of another sign-in, a used one and an expired one are ignored. Read the place without trying the sign-in with signInQueue(tickets).
+  """
+  queueTicket: String
 }
 
 """A document the player accepted: its id and the version they saw."""
@@ -14602,6 +15038,80 @@ input SetCrmSyncInput {
   mode: CrmSyncMode
   webhookEnabled: Boolean
   """Why, for the audit (crm_sync_changes)."""
+  reason: String!
+}
+
+"""
+Names a seat of a plan and shows the caller may manage it: `holderUserId`, the account that holds the plan, or `planKey`, the plan's secret. An admin's session needs neither.
+"""
+input SeatOfPlanInput {
+  """One of the organization's apps (BigInt as a decimal string)."""
+  appId: BigInt!
+  planId: BigInt!
+  """The seat within the plan, from 1."""
+  seatNo: Int!
+  """
+  The player on whose behalf a game server acts. It must be the account that holds the plan.
+  """
+  holderUserId: BigInt
+  """The plan's key, from beginSeatCheckout."""
+  planKey: String
+}
+
+input GrantSeatPlanInput {
+  appId: BigInt!
+  """
+  An earlier plan granted by hand, to give it more time. Left out: a new plan.
+  """
+  planId: BigInt
+  """How many seats a new plan holds, from 1 to 100."""
+  seats: Int!
+  """The plan is paid through this instant (ISO-8601, in the future)."""
+  paidThrough: DateTime!
+  """The account that manages a new plan, if a player does."""
+  holderUserId: BigInt
+  """Why, for the audit trail."""
+  reason: String!
+}
+
+input SetSeatPlanRevokedInput {
+  appId: BigInt!
+  planId: BigInt!
+  """True revokes the plan. False lifts an earlier revocation."""
+  revoked: Boolean!
+  """Why, for the audit trail."""
+  reason: String!
+}
+
+input AssignSeatInput {
+  appId: BigInt!
+  planId: BigInt!
+  seatNo: Int!
+  """The account to seat. Null frees the seat."""
+  userId: BigInt
+  """Why, for the audit trail."""
+  reason: String!
+}
+
+input SetTebexSeatsInput {
+  """False refuses deliveries with 503, so Tebex sends them again later."""
+  webhookEnabled: Boolean
+  """
+  False ignores payments made with Tebex's Test Payments method. A production environment sets it.
+  """
+  acceptTestPayments: Boolean
+  reason: String!
+}
+
+input SetTebexSeatPackageInput {
+  """The package's id in Tebex."""
+  packageId: BigInt!
+  """The app its seats are for."""
+  appId: BigInt!
+  """Seats per unit, from 1 to 100."""
+  seats: Int!
+  """False stops new plans from this package. Default true."""
+  active: Boolean
   reason: String!
 }
 
