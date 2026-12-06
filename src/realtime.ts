@@ -5,6 +5,7 @@ import type { SessionStore } from './session.js';
 import type { CrowdyLogger } from './logger.js';
 import { silentLogger } from './logger.js';
 import { CrowdyRealtimeError } from './errors.js';
+import { SOCKET_WENT_ELSEWHERE, socketWentElsewhere } from './no-redirect.js';
 import { moveFromErrors } from './datacenter-redirect.js';
 import type { LbCookieStore } from './lb-cookie-store.js';
 import type { RealtimeMetrics } from './metrics.js';
@@ -1070,6 +1071,25 @@ export class RealtimeClient {
         await new Promise((resolve) => setTimeout(resolve, delay + jitter));
       },
       on: {
+        opened: (socket) => {
+          // Before graphql-ws sends `connection_init`, which carries the Bearer token: a
+          // socket that opened somewhere else than it was asked to is closed, and nothing
+          // is sent on it (no-redirect.ts). 4499 is a close graphql-ws connects again after.
+          if (!socketWentElsewhere(socket, this.wsUrl)) return;
+          try {
+            (socket as { close?: (code?: number, reason?: string) => void }).close?.(4499, 'redirect not followed');
+          } catch {
+            /* already closed */
+          }
+          this.logger.warn?.(SOCKET_WENT_ELSEWHERE);
+          this.connectFailures += 1;
+          this.dispatchError(
+            new CrowdyRealtimeError(SOCKET_WENT_ELSEWHERE, {
+              code: 'WEBSOCKET_ERROR',
+              retryable: false,
+            }),
+          );
+        },
         connected: () => {
           this.connectFailures = 0;
           this.setStatus('connected');

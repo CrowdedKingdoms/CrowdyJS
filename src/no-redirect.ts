@@ -30,3 +30,34 @@ export const REDIRECT_NOT_FOLLOWED =
 export function answeredWithRedirect(response: { status: number; type?: string }): boolean {
   return response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400);
 }
+
+/**
+ * What an error says of a WebSocket that opened somewhere other than the address it was
+ * asked to open. It never names where.
+ */
+export const SOCKET_WENT_ELSEWHERE =
+  'the WebSocket opened at another address than the one it was given, which means its implementation followed a redirect. The SDK sends nothing on such a socket and closes it: a token goes only to the address the client was given or one the Application API named. A WebSocket class you pass the SDK must not follow redirects.';
+
+/**
+ * True when `socket` says it is connected to another scheme, host or path than `asked`.
+ *
+ * A browser's WebSocket and a server runtime's built-in one never follow a redirect. A
+ * WebSocket class a caller supplies can (the `ws` package does with `followRedirects`), and
+ * such a class reports the address it ended at in `url`. The SDK sends its first frame
+ * (the Bearer token of a subscription, a hub call's payload, a player's pass) only after
+ * this check. The query is not compared: it holds the connect token. A socket that reports
+ * no `url`, or one that does not parse, is not judged.
+ */
+export function socketWentElsewhere(socket: unknown, asked: string): boolean {
+  const now = (socket as { url?: unknown } | null)?.url;
+  if (typeof now !== 'string' || !now) return false;
+  let a: URL;
+  let b: URL;
+  try {
+    a = new URL(asked);
+    b = new URL(now);
+  } catch {
+    return false;
+  }
+  return a.protocol !== b.protocol || a.host !== b.host || a.pathname !== b.pathname;
+}

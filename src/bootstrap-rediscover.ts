@@ -12,6 +12,8 @@
  * fresh `gameApiUrl`/`gameApiWsUrl`.
  */
 
+import { bearerHeader, withoutSecret } from './credential-text.js';
+
 const BOOTSTRAP_QUERY = `query CrowdyJsRediscover($appId: BigInt!) {
   gameClientBootstrap(appId: $appId) { applicationApiUrl applicationApiWsUrl discoveryUrl }
 }`;
@@ -79,13 +81,14 @@ export function createBootstrapRediscover(
         : REDISCOVER_PROBE_TIMEOUT_MS;
     const controller = typeof AbortController === 'undefined' ? null : new AbortController();
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    let token: string | null | undefined;
     try {
-      const token = options.getToken();
+      token = options.getToken();
       const res = await doFetch(graphqlEndpoint(options.discoveryUrl), {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(token ? { authorization: bearerHeader(token) } : {}),
         },
         body: JSON.stringify({
           query: BOOTSTRAP_QUERY,
@@ -126,9 +129,10 @@ export function createBootstrapRediscover(
       options.logger?.warn?.(
         controller?.signal.aborted
           ? `Re-discovery via discoveryUrl got no answer in ${timeoutMs} ms`
-          : `Re-discovery via discoveryUrl failed: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
+          : `Re-discovery via discoveryUrl failed: ${withoutSecret(
+              error instanceof Error ? error.message : String(error),
+              token,
+            )}`,
       );
       return null;
     } finally {
