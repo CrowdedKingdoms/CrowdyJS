@@ -6170,9 +6170,9 @@ export type Mutation = {
   setTeamMemberRoles: GroupMember;
   /** Set who may create teams in an app and the default membership policy for new teams. Requires app-admin ('manage_apps'). Affects future team creation only, not existing teams. */
   setTeamPolicy: AppGroupPolicy;
-  /** Operator only. Says which Tebex package sells seats: its id in Tebex, the app the seats are for, and the seats one unit grants. A payment for a package that is not mapped changes nothing and is stored, so it can be applied afterwards with reprocessTebexEvent. A plan keeps the seat count it was made with. Recorded in tebex_changes with the reason. BAD_USER_INPUT for seats outside 1 to 100 and for an app that does not exist. */
+  /** Operator only. Says which Tebex package sells seats: its id in Tebex, the app the seats are for, and the seats one unit grants. A payment for a package that is not mapped changes nothing and is stored, so it can be applied afterwards with reprocessTebexEvent. A plan keeps the seat count it was made with. Recorded with the reason. BAD_USER_INPUT for seats outside 1 to 100 and for an app that does not exist. */
   setTebexSeatPackage: TebexSeatPackage;
-  /** Operator only. Sets the Tebex webhook's switches: webhookEnabled (off refuses deliveries with 503, so Tebex sends them again later) and acceptTestPayments (off ignores payments made with Tebex's Test Payments method, as a production environment must). Recorded in tebex_changes with the reason. */
+  /** Operator only. Sets the Tebex webhook's switches: webhookEnabled (off refuses deliveries with 503, so Tebex sends them again later) and acceptTestPayments (off ignores payments made with Tebex's Test Payments method, as a production environment must). Recorded with the reason. */
   setTebexSeats: TebexSeatsStatus;
   /** OPERATOR ONLY. Block or open a country or (with regionCode) one of its regions, or set its minimum age, with the reason on record. Every instance applies it within a minute; players already signed in there are refused at their next refresh. */
   setTerritoryPolicy: TerritoryPolicy;

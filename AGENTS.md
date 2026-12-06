@@ -33,8 +33,9 @@ directly. So, before adding a wrapper:
 **18.44.1: the schema test and production serve, a dependency, and credentials kept out of
 text (2026-12-06, branch `release/18.44.1`).** A patch release with no new call. Three parts:
 
-- **`schema.gql` is the Application API's at v2.100.0** (`dev/v2.100.0`, the same bytes test
-  and production serve), taken as 18.44.0 took v2.97.0's: `npm run schema:sync:paths --
+- **`schema.gql` is the Application API's at v2.100.0** (the API's `test` branch, whose
+  `schema.gql` equals `prod`'s: v2.100.0 with its seat-plan arguments described; this file is
+  those bytes and a final newline), taken as 18.44.0 took v2.97.0's: `npm run schema:sync:paths --
   --schema <file>`, then `npm run codegen`. Only `schema.gql` and
   `src/generated/graphql-schema.ts` changed: no operation selects a field v2.97.0 lacks, so
   the floor is 18.44.0's. **Why a release for it:** a promotion resyncs `schema.gql` from

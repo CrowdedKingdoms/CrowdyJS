@@ -9964,7 +9964,7 @@ type Query {
     """
     holderUserId: BigInt
     """
-    The key that manages one plan, as beginSeatCheckout returned it. The answer is that plan, once its payment has arrived. Give this or holderUserId, never both. BAD_USER_INPUT for a value that is not a plan key.
+    The key that manages one plan, as beginSeatCheckout returned it. The answer is that plan, once its payment has arrived. Give this or holderUserId, never both. BAD_USER_INPUT for a value that does not have a plan key's form. A key that manages no plan in this app is answered with an empty list.
     """
     planKey: String
   ): [SeatPlan!]!
@@ -12784,11 +12784,11 @@ type Mutation {
   """
   assignSeat(input: AssignSeatInput!): SeatPlanRecord!
   """
-  Operator only. Sets the Tebex webhook's switches: webhookEnabled (off refuses deliveries with 503, so Tebex sends them again later) and acceptTestPayments (off ignores payments made with Tebex's Test Payments method, as a production environment must). Recorded in tebex_changes with the reason.
+  Operator only. Sets the Tebex webhook's switches: webhookEnabled (off refuses deliveries with 503, so Tebex sends them again later) and acceptTestPayments (off ignores payments made with Tebex's Test Payments method, as a production environment must). Recorded with the reason.
   """
   setTebexSeats(input: SetTebexSeatsInput!): TebexSeatsStatus! @requiresPermission(scope: "operator", permission: "is_operator")
   """
-  Operator only. Says which Tebex package sells seats: its id in Tebex, the app the seats are for, and the seats one unit grants. A payment for a package that is not mapped changes nothing and is stored, so it can be applied afterwards with reprocessTebexEvent. A plan keeps the seat count it was made with. Recorded in tebex_changes with the reason. BAD_USER_INPUT for seats outside 1 to 100 and for an app that does not exist.
+  Operator only. Says which Tebex package sells seats: its id in Tebex, the app the seats are for, and the seats one unit grants. A payment for a package that is not mapped changes nothing and is stored, so it can be applied afterwards with reprocessTebexEvent. A plan keeps the seat count it was made with. Recorded with the reason. BAD_USER_INPUT for seats outside 1 to 100 and for an app that does not exist.
   """
   setTebexSeatPackage(input: SetTebexSeatPackageInput!): TebexSeatPackage! @requiresPermission(scope: "operator", permission: "is_operator")
   """
