@@ -9954,11 +9954,41 @@ type Query {
   """
   The seat plans a holder manages, newest first: by holderUserId, the plans that account holds, or by planKey, the plan that key manages. Give exactly one. The answer is empty until the seller's payment event has arrived, so a join page asks again every few seconds after its buyer returns from checkout. Seats are shown as taken or free, never with the player who holds them. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT with neither or both.
   """
-  seatPlans(appId: BigInt!, holderUserId: BigInt, planKey: String): [SeatPlan!]!
+  seatPlans(
+    """
+    The app the plans belong to, one of the organization's apps (BigInt as a decimal string).
+    """
+    appId: BigInt!
+    """
+    The account that holds the plans (BigInt as a decimal string). The answer is the plans that account holds in this app, the newest 50 at most. Give this or planKey, never both.
+    """
+    holderUserId: BigInt
+    """
+    The key that manages one plan, as beginSeatCheckout returned it. The answer is that plan, once its payment has arrived. Give this or holderUserId, never both. BAD_USER_INPUT for a value that is not a plan key.
+    """
+    planKey: String
+  ): [SeatPlan!]!
   """
   For support: seat plans in full, with their payments, the accounts in their seats and their audit trail. Find them by planId, by providerRef (the seller's subscription reference or a transaction id, as on the buyer's receipt) or by userId (a player who holds a seat or a plan). Give exactly one. An admin of the app's organization, with a session holding manage_players, or a Crowded Kingdoms operator. Refused FORBIDDEN otherwise.
   """
-  seatPlanRecords(appId: BigInt!, planId: BigInt, providerRef: String, userId: BigInt): [SeatPlanRecord!]!
+  seatPlanRecords(
+    """
+    The app the plans belong to (BigInt as a decimal string). The answer holds no plan of another app.
+    """
+    appId: BigInt!
+    """
+    The plan to read (BigInt as a decimal string). Give exactly one of planId, providerRef, and userId.
+    """
+    planId: BigInt
+    """
+    The seller's subscription reference or a transaction id, as on the buyer's receipt. The API compares it whole, without the spaces around it. Give exactly one of planId, providerRef, and userId.
+    """
+    providerRef: String
+    """
+    An account (BigInt as a decimal string). The answer is the plans that account holds and the plans it has a seat in, 50 at most. Give exactly one of planId, providerRef, and userId.
+    """
+    userId: BigInt
+  ): [SeatPlanRecord!]!
   """
   Operator only. The Tebex webhook in this environment: whether a secret is configured, its switches, the sender address check, the packages that sell seats, and how many events arrived and failed.
   """
@@ -9966,7 +9996,16 @@ type Query {
   """
   Operator only. Stored Tebex webhook events, newest first. With onlyUnapplied, those that failed, were ignored or are still marked received.
   """
-  tebexWebhookEvents(limit: Int = 50, onlyUnapplied: Boolean = false): [TebexWebhookEvent!]! @requiresPermission(scope: "operator", permission: "is_operator")
+  tebexWebhookEvents(
+    """
+    The most events to return. 50 when left out. The API reads a number below 1 as 1 and a number above 200 as 200.
+    """
+    limit: Int = 50
+    """
+    True returns only the events that were not applied: those that failed, were ignored, or are still marked received. False, the default, returns every stored event.
+    """
+    onlyUnapplied: Boolean = false
+  ): [TebexWebhookEvent!]! @requiresPermission(scope: "operator", permission: "is_operator")
   """
   Lists the org-scoped quota rules explicitly configured for an organization (excludes app-, tier-, and free-tier-default quotas). Use `effectiveQuota` to resolve the limit actually applied for a given metric. Requires the 'view_usage' org permission.
   """
@@ -12702,6 +12741,9 @@ type Mutation {
   Gives a player the seat a code names: what a game server calls when a player types a seat code. The code is used up and the seat is the player's until its plan ends or its holder frees it. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. NOT_FOUND for a code that does not work, whatever the reason (mistyped, used, replaced, expired, or its plan has ended): the answer does not say which. CONFLICT when the player already holds a seat that admits them; the code is then not looked at and stays unused. RATE_LIMITED after five wrong codes for the same player in 15 minutes. BAD_USER_INPUT when userId is not an account.
   """
   redeemSeatCode(
+    """
+    The app the player is joining, one of the organization's apps (BigInt as a decimal string). The API looks for the code among this app's seats only, so a code of another app is a wrong code here.
+    """
     appId: BigInt!
     """The player who typed the code (BigInt as a decimal string)."""
     userId: BigInt!
@@ -12714,6 +12756,9 @@ type Mutation {
   Starts a checkout for a seat plan, before the buyer is sent to the seller. The answer's checkoutRef goes in the seat package's custom data, and the seller's payment event brings it back, which is how the plan finds its holder. With holderUserId (a purchase made in the game) that account holds the plan and takes its first seat when the payment arrives. Without it (a purchase on the web) the plan is managed with the answer's planKey. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT when holderUserId is not an account.
   """
   beginSeatCheckout(
+    """
+    The app the seats are for, one of the organization's apps (BigInt as a decimal string). It must be the app the seat package sells seats for. The payment looks for the checkout in that app, so a checkout started for another app is not found, and the plan is made with no holder and no plan key.
+    """
     appId: BigInt!
     """The buyer's own account, when the buyer is a signed-in player."""
     holderUserId: BigInt
@@ -12749,7 +12794,12 @@ type Mutation {
   """
   Operator only. Applies a stored Tebex event again and answers its outcome: for one that failed, or one that was ignored before its package was mapped. Applying an event that was already applied changes nothing. NOT_FOUND for an id that was never stored.
   """
-  reprocessTebexEvent(eventId: String!): String! @requiresPermission(scope: "operator", permission: "is_operator")
+  reprocessTebexEvent(
+    """
+    Tebex's id of the stored event, as tebexWebhookEvents gives it in eventId. The API drops the spaces around it.
+    """
+    eventId: String!
+  ): String! @requiresPermission(scope: "operator", permission: "is_operator")
   """
   Creates or updates a quota enforcement rule (idempotent upsert keyed by org/app/tier + metric + period) and returns it. Scope is inferred from the input ids: an app-scoped rule requires the 'manage_quotas' app permission, an org-scoped rule requires the 'manage_quotas' org permission, and a global rule (no org/app/tier) requires super admin. Changes which limit `effectiveQuota` resolves for the metric; does not retroactively alter past usage.
   """
