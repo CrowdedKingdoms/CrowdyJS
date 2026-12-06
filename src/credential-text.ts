@@ -28,32 +28,50 @@ function isHttpWhitespace(code: number): boolean {
   return code === 0x09 || code === 0x0a || code === 0x0d || code === 0x20;
 }
 
+/** `text` without the HTTP whitespace at its ends. */
+function trimHttpWhitespace(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && isHttpWhitespace(text.charCodeAt(start))) start += 1;
+  while (end > start && isHttpWhitespace(text.charCodeAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+}
+
 /**
  * Why `token` cannot be the Bearer token of a request, described and never shown, or `null`
- * when it can. The rule is the one `fetch` applies to a header's value, no wider: white
- * space at either end is taken off, and what is left may hold no NUL, no line break and no
- * character above U+00FF. Any other token is sent as it always was.
+ * when it can. The rule is the one `fetch` applies to a header's value, no wider. `fetch`
+ * takes white space off both ends of the WHOLE value, which is `Bearer ` and then the
+ * token: so the token's end is the value's end and is trimmed, and the token's start is
+ * inside the value and is not. What is left may hold no NUL, no line break and no
+ * character above U+00FF. Any other token is sent as it always was: a space or a tab at
+ * its start travels, a line break there does not.
  *
  * A token read from a file or an environment variable often ends in a line break, which
- * `fetch` strips. One with a line break inside it is usually two values read as one.
+ * `fetch` strips. One that starts with a line break (a template literal or a YAML block
+ * that begins on a new line) or has one inside it is refused by `fetch`, with the whole
+ * header in its error.
  */
 export function bearerProblem(token: string): string | null {
-  let start = 0;
   let end = token.length;
-  while (start < end && isHttpWhitespace(token.charCodeAt(start))) start += 1;
-  while (end > start && isHttpWhitespace(token.charCodeAt(end - 1))) end -= 1;
+  while (end > 0 && isHttpWhitespace(token.charCodeAt(end - 1))) end -= 1;
   const found: string[] = [];
   let nul = false;
-  let lineBreak = false;
+  let lineBreakAtStart = false;
+  let lineBreakInside = false;
   let wide = false;
-  for (let i = start; i < end; i += 1) {
+  let leading = true;
+  for (let i = 0; i < end; i += 1) {
     const code = token.charCodeAt(i);
     if (code === 0x00) nul = true;
-    else if (code === 0x0a || code === 0x0d) lineBreak = true;
-    else if (code > 0xff) wide = true;
+    else if (code === 0x0a || code === 0x0d) {
+      if (leading) lineBreakAtStart = true;
+      else lineBreakInside = true;
+    } else if (code > 0xff) wide = true;
+    if (!isHttpWhitespace(code)) leading = false;
   }
   if (nul) found.push('a NUL character');
-  if (lineBreak) found.push('a line break inside it');
+  if (lineBreakAtStart) found.push('a line break at its start');
+  if (lineBreakInside) found.push('a line break inside it');
   if (wide) found.push('a character an HTTP header cannot carry (above U+00FF)');
   if (found.length === 0) return null;
   return `a string of ${token.length} characters with ${found.join(' and ')}`;
@@ -160,13 +178,9 @@ function copyEnd(text: string, at: number, chars: string[], bytes: number[][]): 
   return longest;
 }
 
-/**
- * `text` with every copy of `secret` replaced by `<token>`: as it is, and percent-encoded
- * to any depth in either case. No regular expression is built from the secret. A secret
- * shorter than {@link SCRUB_MIN_CHARS} is not searched for.
- */
-export function withoutSecret(text: string, secret: string | null | undefined): string {
-  if (!secret || secret.length < SCRUB_MIN_CHARS || text.length < SCRUB_MIN_CHARS) return text;
+/** `text` with every copy of this one spelling of the secret replaced. */
+function withoutCopies(text: string, secret: string): string {
+  if (secret.length < SCRUB_MIN_CHARS || text.length < SCRUB_MIN_CHARS) return text;
   const chars = Array.from(secret);
   const bytes = bytesOfEach(chars);
   let out = '';
@@ -191,25 +205,86 @@ export function withoutSecret(text: string, secret: string | null | undefined): 
 }
 
 /**
+ * `text` with every copy of `secret` replaced by `<token>`: as it is, and percent-encoded
+ * to any depth in either case. The secret is also looked for without the white space at
+ * its ends: an HTTP client trims a header's value before it quotes it, so what it shows of
+ * a token that ends in a line break is the token without it. No regular expression is
+ * built from the secret. A secret shorter than {@link SCRUB_MIN_CHARS} is not searched for.
+ */
+export function withoutSecret(text: string, secret: string | null | undefined): string {
+  if (!secret) return text;
+  const whole = withoutCopies(text, secret);
+  const trimmed = trimHttpWhitespace(secret);
+  return trimmed === secret ? whole : withoutCopies(whole, trimmed);
+}
+
+/**
+ * `text` with the start of `secret` taken off its end, when the text ends in
+ * {@link SCRUB_MIN_CHARS} or more of the secret's first characters, as they are or
+ * percent-encoded. For a text its sender cut: a close reason holds 123 bytes, and a
+ * refused upgrade's body stops when its reader does, so either can end inside a token that
+ * {@link withoutSecret}, which looks for the whole of it, does not find.
+ */
+export function withoutSecretStartAtEnd(text: string, secret: string | null | undefined): string {
+  if (!secret) return text;
+  const trimmed = trimHttpWhitespace(secret);
+  if (trimmed.length < SCRUB_MIN_CHARS || text.length < SCRUB_MIN_CHARS) return text;
+  const chars = Array.from(trimmed);
+  const bytes = bytesOfEach(chars);
+  for (let at = 0; at <= text.length - SCRUB_MIN_CHARS; at += 1) {
+    if (text.charCodeAt(at) !== 0x25 && !text.startsWith(chars[0], at)) continue;
+    // Every reading at once, as copyEnd does; a reading that reaches the text's end after
+    // enough of the secret's characters is a cut copy.
+    let positions = new Set<number>([at]);
+    for (let c = 0; c < chars.length && positions.size > 0; c += 1) {
+      if (c >= SCRUB_MIN_CHARS && positions.has(text.length)) return text.slice(0, at) + SCRUBBED;
+      const next = new Set<number>();
+      for (const position of positions) {
+        if (text.startsWith(chars[c], position)) next.add(position + chars[c].length);
+        let afterBytes = new Set<number>([position]);
+        for (const byte of bytes[c]) {
+          const after = new Set<number>();
+          for (const from of afterBytes) for (const end of escapeEnds(text, from, byte)) after.add(end);
+          afterBytes = after;
+          if (afterBytes.size === 0) break;
+        }
+        for (const end of afterBytes) if (end !== position) next.add(end);
+      }
+      positions = next;
+    }
+  }
+  return text;
+}
+
+/**
  * `text` with whatever follows a `token=` query parameter replaced by `<token>`, however
- * the parameter was written: `?token=`, `&token=`, `&amp;token=`, and the same
- * percent-encoded to any depth (`%3Ftoken%3D`, `%253Ftoken%253D`).
+ * the parameter was written: `?token=`, `&token=`, the same percent-encoded to any depth
+ * (`%3Ftoken%3D`, `%253Ftoken%253D`), as HTML entities (`&amp;token=`, `&#38;token&#61;`,
+ * `&#x3F;token&#x3D;`) and as JSON escapes (`\u0026token\u003d`).
  */
 export function withoutTokenQuery(text: string): string {
   return text.replace(
-    /((?:[?&]|&amp;|%(?:25)*(?:3F|26))token(?:=|%(?:25)*3D))(?:<token>)?[^\s'"<>&#]*/gi,
+    /((?:[?&]|&amp;|&#(?:x0*(?:26|3F)|0*(?:38|63));|\\u00(?:26|3F)|%(?:25)*(?:3F|26))token(?:=|&#(?:x0*3D|0*61);|\\u003D|%(?:25)*3D))(?:<token>)?[^\s'"<>&#\\]*/gi,
     `$1${SCRUBBED}`,
   );
 }
 
 /**
- * The one rule for a text a hub connection got from its gateway or its socket: every copy
- * of the connect token is taken out, then whatever follows `token=`, then the white space is
- * folded and the text is cut at `maxChars`. The cut comes last, so a token is never cut in
- * two and shown in part.
+ * A text a hub connection got from its gateway or its socket, without the connect token:
+ * every copy of it, however it is written; the start of it where the text ends inside it;
+ * and whatever follows `token=`. Nothing else of the text changes.
+ */
+export function withoutConnectToken(text: string, token: string | null | undefined): string {
+  return withoutTokenQuery(withoutSecretStartAtEnd(withoutSecret(text, token), token));
+}
+
+/**
+ * The one rule for showing such a text: {@link withoutConnectToken}, then the white space
+ * is folded and the text is cut at `maxChars`. The cut comes last, so a token is never cut
+ * in two and shown in part.
  */
 export function shown(text: string, token: string | null | undefined, maxChars: number): string {
-  return withoutTokenQuery(withoutSecret(text, token)).replace(/\s+/g, ' ').trim().slice(0, maxChars);
+  return withoutConnectToken(text, token).replace(/\s+/g, ' ').trim().slice(0, maxChars);
 }
 
 /**
@@ -218,7 +293,7 @@ export function shown(text: string, token: string | null | undefined, maxChars: 
  * client's own error can quote a header it refused.
  */
 export function causeWithout(failure: unknown, secret: string | null | undefined): unknown {
-  if (!secret || secret.length < SCRUB_MIN_CHARS) return failure;
+  if (!secret) return failure;
   const text = failure instanceof Error ? failure.message : String(failure);
   const clean = withoutSecret(text, secret);
   if (clean === text) return failure;

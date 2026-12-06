@@ -5,7 +5,7 @@ import { isSameEstate } from '../binary-relay.js';
 import type { GraphQLClient } from '../client.js';
 import { CROWDY_DEFAULT_HTTP_ORIGIN } from '../default-origin.js';
 import { droppedReadWaitMs, isDroppedRead } from '../dropped-read.js';
-import { shown, withoutSecret, withoutTokenQuery } from '../credential-text.js';
+import { shown, withoutConnectToken } from '../credential-text.js';
 import { CrowdyError, CrowdyProtocolError, retryWaitMs } from '../errors.js';
 import { SOCKET_WENT_ELSEWHERE, socketWentElsewhere } from '../no-redirect.js';
 import {
@@ -632,7 +632,7 @@ export const EXEC_CLOSE_ACCESS_ENDED = 4403;
  */
 function closeReason(reason: string | undefined, token: string | null | undefined): string {
   if (!reason) return '';
-  return withoutTokenQuery(withoutSecret(reason, token));
+  return withoutConnectToken(reason, token);
 }
 
 /**
@@ -669,7 +669,7 @@ function socketFailureText(ev: unknown, token: string | null | undefined): Error
  */
 function sendFailureCause(failure: unknown, token: string | null | undefined): unknown {
   const text = failure instanceof Error ? failure.message : typeof failure === 'string' ? failure : '';
-  if (!text || withoutTokenQuery(withoutSecret(text, token)) === text) return failure;
+  if (!text || withoutConnectToken(text, token) === text) return failure;
   return new Error(shown(text, token, 200));
 }
 
