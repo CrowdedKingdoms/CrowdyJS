@@ -97,6 +97,15 @@ export const carryResult = (player, user, status) =>
 export const released = (player, reason) => Buffer.concat([Buffer.from([52]), i64(player), Buffer.from([reason])]);
 export const delivery = (players, notification) =>
   Buffer.concat([Buffer.from([53, players.length]), ...players.map(i64), notification]);
+/** FLEET_PLAYER_CHANGED (61): [61][8B player gameTokenId][1B what] (realtime servers v0.52.0). */
+export const playerChanged = (player, what) => Buffer.concat([Buffer.from([61]), i64(player), Buffer.from([what])]);
+/** A refusal in three bytes: [3][sequence][errorCode]. */
+export const refusal = (seq, code) => Buffer.from([3, seq, code]);
+/**
+ * A refusal that names what its send was for, 11 bytes (realtime servers v0.52.0):
+ * [3][sequence][errorCode][8B gameTokenId], the id 0 for a message of the session's own.
+ */
+export const namedRefusal = (seq, code, player) => Buffer.concat([Buffer.from([3, seq, code]), i64(player)]);
 /** A frame followed by its own HMAC: the form sent to a session without BUNDLE_SIGNED. */
 export const withOwnHmac = (frame, token = FLEET_TOKEN) => Buffer.concat([frame, tokenHmac(token, frame)]);
 /** [type]{[2B length][member]}… */

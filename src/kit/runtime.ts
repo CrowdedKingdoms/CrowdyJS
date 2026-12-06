@@ -34,7 +34,9 @@ export interface KitRuntimeOptions {
   /**
    * Times a call is sent again when it did not run (`Busy`, `RateLimited`), or, when it
    * carries an action id, after an unknown outcome (`DeadlineExceeded`, `Unavailable`,
-   * `Moved`). Default 2.
+   * `Moved`). Default 2. A hub whose start failed (`Unavailable`, `START_FAILED: `;
+   * `CrowdyExecError.startFailed`) is never called again: the platform holds it back, and
+   * calling again starts nothing.
    */
   retries?: number;
   /** The player's id, to match `changed` messages; asked of `users.me` when absent. */
@@ -197,7 +199,11 @@ export class KitRuntime {
             continue;
           }
           const didNotRun = err.status === 'Busy' || err.status === 'RateLimited';
-          const unknown = err.status === 'DeadlineExceeded' || err.status === 'Unavailable' || err.status === 'Moved';
+          // A hub whose own start failed is held back: the call did not run, and sending it
+          // again within the hold starts nothing. The caller is told at once.
+          const unknown =
+            !err.startFailed &&
+            (err.status === 'DeadlineExceeded' || err.status === 'Unavailable' || err.status === 'Moved');
           if (didNotRun || (actionId && unknown)) {
             await sleep(Math.min(2_000, 200 * 2 ** attempt) * (0.5 + Math.random() / 2));
             continue;
