@@ -5,7 +5,9 @@ import { isSameEstate } from '../binary-relay.js';
 import type { GraphQLClient } from '../client.js';
 import { CROWDY_DEFAULT_HTTP_ORIGIN } from '../default-origin.js';
 import { droppedReadWaitMs, isDroppedRead } from '../dropped-read.js';
+import { shown, withoutConnectToken } from '../credential-text.js';
 import { CrowdyError, CrowdyProtocolError, retryWaitMs } from '../errors.js';
+import { SOCKET_WENT_ELSEWHERE, socketWentElsewhere } from '../no-redirect.js';
 import {
   ExecActivateVersionDocument,
   ExecAppStatusDocument,
@@ -623,35 +625,61 @@ export function execGatewayRefusal(gameApiUrl: string, gatewayUrl: string): stri
 export const EXEC_CLOSE_ACCESS_ENDED = 4403;
 
 /**
+ * A close reason as an error or a listener may hold it: the gateway's words with every copy
+ * of the connect token taken out, however it was written, and whatever follows `token=`.
+ * A gateway or a proxy that quotes the connect URL in its reason would otherwise hand the
+ * token to whatever logs the error. A reason that holds neither is returned as it is.
+ */
+function closeReason(reason: string | undefined, token: string | null | undefined): string {
+  if (!reason) return '';
+  return withoutConnectToken(reason, token);
+}
+
+/**
  * A gateway's close as an error. 4401 is how a gateway before ck-exec 0.10.0 refused a token:
  * it upgraded, then closed, so a call already in flight learns of it here. 4403 is access
- * ending, also `Denied`.
+ * ending, also `Denied`. `token` is the connection's connect token, which the reason is
+ * shown without.
  */
-function closedError(ev: { code: number; reason?: string }): CrowdyExecError {
+function closedError(ev: { code: number; reason?: string }, token: string | null | undefined): CrowdyExecError {
+  const reason = closeReason(ev.reason, token);
   return new CrowdyExecError(
     ev.code === 4401 || ev.code === EXEC_CLOSE_ACCESS_ENDED ? 'Denied' : 'Unavailable',
-    `the gateway closed the connection (${ev.code}${ev.reason ? `: ${ev.reason}` : ''})`,
+    `the gateway closed the connection (${ev.code}${reason ? `: ${reason}` : ''})`,
   );
 }
 
 /**
- * What a socket's error event says, as a cause an error may keep: its message as an `Error`,
- * with the connect token and anything from `?token=` on taken out, cut at 200 characters. Never
- * the event: its target is the socket, and the socket's URL holds the token. `undefined` when
- * the event says nothing.
+ * What a socket's error says, as a cause an error may keep: its message as an `Error`, with
+ * the connect token taken out in every form a URL carries it in and anything from `token=`
+ * on (`credential-text.ts`), cut at 200 characters. Never the event or the exception itself:
+ * an event's target is the socket, whose URL holds the token, and a socket library's
+ * exception can quote that URL. `undefined` when it says nothing.
  */
-function socketFailureText(ev: unknown, token: string): Error | undefined {
+function socketFailureText(ev: unknown, token: string | null | undefined): Error | undefined {
   const said = (ev as { message?: unknown; error?: { message?: unknown } } | null) ?? {};
   const raw = typeof said.message === 'string' && said.message ? said.message : said.error?.message;
   if (typeof raw !== 'string' || !raw) return undefined;
-  let text = raw;
-  if (token) text = text.split(token).join('<token>');
-  if (token) text = text.split(encodeURIComponent(token)).join('<token>');
-  text = text.replace(/([?&]token=)[^\s'"&#]*/gi, '$1<token>');
-  return new Error(text.replace(/\s+/g, ' ').trim().slice(0, 200));
+  return new Error(shown(raw, token, 200));
+}
+
+/**
+ * A failed send's exception, as an error's cause may keep it: the exception itself when its
+ * text holds no connect token and no `token=`, and otherwise its words with them taken out.
+ */
+function sendFailureCause(failure: unknown, token: string | null | undefined): unknown {
+  const text = failure instanceof Error ? failure.message : typeof failure === 'string' ? failure : '';
+  if (!text || withoutConnectToken(text, token) === text) return failure;
+  return new Error(shown(text, token, 200));
 }
 
 const REFUSAL_REASON_MAX_CHARS = 500;
+/**
+ * How much of a refused upgrade's body is read before it is scrubbed and cut to
+ * REFUSAL_REASON_MAX_CHARS: enough that a connect token which starts inside the part that is
+ * shown is whole when the scrub looks for it. Cutting first showed a token in part.
+ */
+const REFUSAL_BODY_READ_MAX_CHARS = REFUSAL_REASON_MAX_CHARS + 4_096;
 const REFUSAL_BODY_WAIT_MS = 1_000;
 
 /** The answer to a refused upgrade, as Node's `ws` package hands it to `unexpected-response`. */
@@ -669,7 +697,11 @@ interface UpgradeAnswer {
  * WebSocket exists. Only Node's `ws` package can read that answer; a browser's WebSocket, and
  * Node's built-in one, see a failed connection and nothing else.
  */
-function onUpgradeRefused(ws: WebSocket, refused: (status: number, reason: string) => void): void {
+function onUpgradeRefused(
+  ws: WebSocket,
+  token: string,
+  refused: (status: number, reason: string) => void,
+): void {
   const node = ws as unknown as {
     on?: (event: 'unexpected-response', listener: (req: unknown, res: UpgradeAnswer) => void) => void;
     terminate?: () => void;
@@ -682,7 +714,9 @@ function onUpgradeRefused(ws: WebSocket, refused: (status: number, reason: strin
       if (done) return;
       done = true;
       clearTimeout(timer);
-      refused(res.statusCode ?? 0, body.replace(/\s+/g, ' ').trim().slice(0, REFUSAL_REASON_MAX_CHARS));
+      // Scrubbed, then cut: the body is the gateway's or a proxy's, and either can quote the
+      // connect URL it refused.
+      refused(res.statusCode ?? 0, shown(body, token, REFUSAL_REASON_MAX_CHARS));
       // With a listener, `ws` leaves the handshake to it: end it, which also closes the socket.
       node.terminate?.();
     };
@@ -690,7 +724,7 @@ function onUpgradeRefused(ws: WebSocket, refused: (status: number, reason: strin
     res.setEncoding?.('utf8');
     res.on('data', (chunk) => {
       body += chunk;
-      if (body.length > REFUSAL_REASON_MAX_CHARS) finish();
+      if (body.length > REFUSAL_BODY_READ_MAX_CHARS) finish();
     });
     res.on('end', finish);
     res.on('error', finish);
@@ -857,7 +891,7 @@ export class ExecConnection {
           /* already closed */
         }
       }, OPEN_TIMEOUT_MS);
-      onUpgradeRefused(ws, (status, reason) => {
+      onUpgradeRefused(ws, endpoint.token, (status, reason) => {
         clearTimeout(timer);
         reject(
           new CrowdyExecError(
@@ -868,6 +902,18 @@ export class ExecConnection {
       });
       ws.onopen = () => {
         clearTimeout(timer);
+        // Nothing is sent on a socket that opened somewhere else than it was asked to: the
+        // frames that follow carry calls, and for a server a player's pass (no-redirect.ts).
+        if (socketWentElsewhere(ws, url)) {
+          ws.onclose = null;
+          try {
+            ws.close();
+          } catch {
+            /* already closed */
+          }
+          reject(new CrowdyExecError('Unavailable', SOCKET_WENT_ELSEWHERE));
+          return;
+        }
         resolve();
       };
       ws.onerror = (ev: Event) => {
@@ -884,7 +930,7 @@ export class ExecConnection {
       };
       ws.onclose = (ev: CloseEvent) => {
         clearTimeout(timer);
-        reject(closedError(ev));
+        reject(closedError(ev, endpoint.token));
       };
     });
     this.ws = ws;
@@ -892,7 +938,7 @@ export class ExecConnection {
     this.backoffMs = 250;
     ws.onmessage = (ev: MessageEvent) => this.onMessage(ev.data);
     ws.onerror = () => {};
-    ws.onclose = (ev: CloseEvent) => this.onClosed(ws, ev);
+    ws.onclose = (ev: CloseEvent) => this.onClosed(ws, ev, endpoint.token);
   }
 
   private onMessage(data: unknown): void {
@@ -948,11 +994,13 @@ export class ExecConnection {
     }
   }
 
-  private onClosed(ws: WebSocket, ev?: CloseEvent): void {
+  private onClosed(ws: WebSocket, ev?: CloseEvent, token?: string): void {
     const ended = ev?.code === EXEC_CLOSE_ACCESS_ENDED;
+    // `token` is the connect token of the socket that closed: what its close says is shown
+    // without it.
     this.rejectPending(
       ws,
-      ev && (ev.code === 4401 || ended) ? closedError(ev) : 'the connection to the execution host closed',
+      ev && (ev.code === 4401 || ended) ? closedError(ev, token) : 'the connection to the execution host closed',
     );
     if (this.ws !== ws) return;
     this.ws = null;
@@ -962,7 +1010,8 @@ export class ExecConnection {
       this.closed = true;
       for (const l of this.accessEndedListeners) {
         try {
-          l(ev?.reason ?? '');
+          // The reason as the gateway gave it, without the connect token: a listener logs it.
+          l(closeReason(ev?.reason, token));
         } catch {
           /* a listener's exception is its own */
         }
@@ -1043,7 +1092,15 @@ export class ExecConnection {
       } catch (e) {
         this.pending.delete(rid);
         clearTimeout(timer);
-        reject(new CrowdyExecError('Unavailable', 'sending to the execution host failed', e));
+        // The socket's exception as it is, unless its text holds the connect token: then
+        // its words without the token, since a socket library can quote the connect URL.
+        reject(
+          new CrowdyExecError(
+            'Unavailable',
+            'sending to the execution host failed',
+            sendFailureCause(e, this.endpoint?.token),
+          ),
+        );
       }
     });
   }

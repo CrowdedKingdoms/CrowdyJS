@@ -36,6 +36,7 @@ so it needs that Application API or newer; promote the Application API before th
 
 | CrowdyJS | Needs the Application API (ck-api) |
 | --- | --- |
+| 18.44.1 | as 18.44.0. Its `schema.gql` and schema types are the Application API's at v2.100.0, where 18.44.0 carried v2.97.0's; no call was added or changed |
 | 18.44.0 | as 18.43.0 for every call 18.43.0 had that a game or a game server makes at run time, `voxels.listByDistance` included: it asks for `completeThrough` and, against an API before v2.97.0, asks again once without it and answers `completeThrough: null`. v2.97.0 or later for the new calls (`fleetSessions.playerChanges`, `usage.orgTokenOperations`) and for four developer calls that now select a v2.97.0 field: `voxels.count` (`newestCreatedAt`), `usage.appGraphqlOperations` (`calls`, `to`), `exec.instances` (the filter and the held-back fields), and `exec.status` (`heldBack`). Against v2.96.0 each of those six fails with HTTP 400 before anything runs. `fleetSessions.readPlayer` needs what the single reads need. See [What 18.44.0 needs](#what-18440-needs). |
 | 18.43.0 | v2.96.0 or later: every call that answers an app token selects `playerPass` (`portal.mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, `signInWithMinecraft`), and `portal.playerPass`, `exec.callAsPolicy`, and `exec.setCallAsPolicy` are new. Through 18.42.0 those token calls needed v2.90.0. `ExecConnection.vouch` needs hub servers on ck-exec 0.27.0. Every other call needs what 18.42.0 needs |
 | 18.42.0 | v2.95.0 or later: `managedPlayers.settings` selects `fleetSessionsOpen`, and `fleetSessions.list`, `voxels.count`, `voxels.delete`, and `voxels.deleteUntilComplete` are new. An organization admin's `fleetSessions.close` and a refresh sent again after a lost answer rely on v2.95.0 too. Every other call needs what 18.41.0 needs. The client uses the address a refresh answers, a rule made for v2.95.1 and later (see [Token refresh during gameplay](#token-refresh-during-gameplay)) |
@@ -94,6 +95,33 @@ named, and nowhere else. If you pass your own `fetch` (`createCrowdyClient({ fet
 must honor `redirect: 'manual'` or never follow a redirect to another origin: a `fetch`
 that follows one hands the request's body, and with some HTTP libraries the token, to the
 address the redirect names.
+
+**A WebSocket class you pass the SDK must not follow redirects (18.44.1).** A browser's
+`WebSocket` and Node's built-in one never do. A class you supply can (`ws` does with
+`followRedirects`), and it then reports the address it ended at in `url`. When a hub
+connection's, a subscription's, or a grid program host's socket opens at another scheme,
+host, or path than the one it was given, the SDK closes it and sends nothing on it: no
+`connection_init` with your token, no hub call, no player's pass. An address you gave as
+`http:` or `https:` is the `ws:` or `wss:` address a socket opens it as. The hub connection fails with `Unavailable`, and a
+subscription reports a `CrowdyRealtimeError` and connects again.
+
+**A credential is kept out of errors and logs (18.44.1).**
+
+- **A token that cannot travel in an HTTP header is refused before the request is made.**
+  `fetch` refuses a header that holds a NUL, a line break, or a character above U+00FF, and
+  names the whole header in its error. A token that starts with a line break is such a
+  header, because the token follows `Bearer ` in it. The SDK now throws `CrowdyProtocolError`
+  first, with a message that describes the token and never shows it. Nothing is sent, and
+  the request is not counted toward re-discovery. A token that ends in a line break is sent
+  as before: `fetch` strips it. Strip a token where you read it.
+- **A hub connection's connect token is taken out of what the gateway says.** A close
+  reason, the body of a refused upgrade, and a socket's error are shown without the token,
+  as it is and percent-encoded, and without whatever follows `token=`. An `onAccessEnded`
+  listener is told the reason the same way. A reason that quotes no token is unchanged.
+- **Node prints the connect URL when you ask it to.** With `NODE_DEBUG=undici`, `fetch`, or
+  `websocket`, Node itself writes each request line to stderr, and a hub connection's
+  request line ends in its connect token. The SDK cannot change that: keep those variables
+  off where logs are kept.
 
 **Logging a client does not print its token (18.44.0).** `console.log(client)` and
 `JSON.stringify(client)` show whether the client holds a token and never the token.

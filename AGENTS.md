@@ -4,7 +4,7 @@ CrowdyJS is the browser-first TypeScript SDK for **Crowded Kingdoms**. It wraps
 **one GraphQL API** (management and game surfaces) and the UDP replication
 service (via that API's GraphQL UDP proxy).
 
-**Current package:** `package.json` is **18.44.0** (18.0.0 was published only as
+**Current package:** `package.json` is **18.44.1** (18.0.0 was published only as
 `18.0.0-dev.1`; 18.0.1 is the first 18.x meant to leave dev). Whether that is *published* is
 not answerable from this page, and the paragraph this replaces proved it: it read
 "nothing is published at that number yet" for a day after 15.1.0 shipped.
@@ -29,6 +29,77 @@ directly. So, before adding a wrapper:
 - 18.0.1 removed the last ones (MIGRATION.md lists them). A published release tag is never
   moved: a change after `dev/vX.Y.Z` shipped is a new version (operator, 2026-09-28). The per-release default origin
   (`src/default-origin.ts`) is unaffected: the operator chose to keep it.
+
+**18.44.1: the schema test and production serve, a dependency, and credentials kept out of
+text (2026-12-06, branch `release/18.44.1`).** A patch release with no new call. Three parts:
+
+- **`schema.gql` is the Application API's at v2.100.0** (the API's `test` branch, whose
+  `schema.gql` equals `prod`'s: v2.100.0 with its seat-plan arguments described; this file is
+  those bytes and a final newline), taken as 18.44.0 took v2.97.0's: `npm run schema:sync:paths --
+  --schema <file>`, then `npm run codegen`. Only `schema.gql` and
+  `src/generated/graphql-schema.ts` changed: no operation selects a field v2.97.0 lacks, so
+  the floor is 18.44.0's. **Why a release for it:** a promotion resyncs `schema.gql` from
+  the API on the destination tier, so 18.44.0 would have carried v2.97.0 on `dev` and
+  v2.100.0 on `test` and `prod`, and CrowdyCPP's parity gate, which compares its snapshot
+  with the pinned CrowdyJS's schema, cannot be green against both. Keep `dev`'s `schema.gql`
+  at the schema `test` and `prod` serve when a release is about to be promoted. The
+  eighteen root fields v2.98.0 to v2.100.0 added (seat plans, the sign-in line) are not
+  wrapped: the sign-in line is the next release's.
+- **`dompurify` 3.5.1.** It is a direct dependency only to pin what the Monaco packages
+  pull in (`overrides`); nothing in `src` imports it. `npm audit --audit-level=high` is
+  clean again.
+- **Credentials stay out of text** (`src/credential-text.ts`, internal, not exported; the
+  same rules as CrowdyPy's `_scrub.py`, change them together):
+  - `bearerHeader(token)` builds every `Authorization` header (`client.ts`,
+    `lb-cookie-store.ts`, `bootstrap-rediscover.ts`, `crowdy-dsh/transport.ts`,
+    `grid-program/host.ts`). It refuses exactly what `fetch` refuses in a header value (a
+    NUL, a line break, a character above U+00FF) with a `CrowdyProtocolError` of
+    fixed text and no cause, marked so that `GraphQLClient.noteFailure` leaves the
+    unreachable count as it is (`wasNotSent`). **The rule is no wider than `fetch`'s on
+    purpose:** a token that travelled before still travels. **And no narrower: `fetch`
+    trims the whole value, `Bearer ` and the token, so only the token's END is trimmed
+    before the check.** A line break at the token's start is inside the value (the first
+    build trimmed both ends and let it through; the security review found it). One test
+    holds the check to the real `Headers` over every combination of start, middle and end.
+    A new place that builds a Bearer header calls `bearerHeader`.
+  - `causeWithout(error, token)` is applied where a `fetch` failure becomes a
+    `CrowdyNetworkError`: the cause is kept as it is unless its text holds the token. The
+    scrub looks for the token as given and with the white space at its ends trimmed, which
+    is how an HTTP client quotes a value. It reads the error's own message only: a cause
+    nested in a caller's `fetch` error is kept as it is.
+  - `shown(text, token, max)` is the one rule for a text a hub connection got from its
+    gateway or its socket (`domains/exec.ts`: `socketFailureText`, the refused upgrade's
+    body): every copy of the connect token out, raw and percent-encoded to any depth in
+    either case and mixed (`withoutSecret`, a matcher that follows every reading at once
+    and builds no `RegExp` from the token), then whatever follows `token=` however it was
+    written (`withoutTokenQuery`: the query, entity and JSON-escape forms), then folded and
+    cut. **Scrub, then cut**: the refused body is read 4,096 characters past the 500 that
+    are shown. A text its SENDER cut (a close reason holds 123 bytes) can end inside the
+    token: `withoutSecretStartAtEnd` takes eight or more of the token's first characters
+    off the end of a text. A close reason (`closeReason`, for `closedError` and
+    `onAccessEnded`) gets the scrubs (`withoutConnectToken`) without the folding, so a
+    reason that quotes nothing is byte for byte what the gateway sent.
+  - `socketWentElsewhere(socket, asked)` (`no-redirect.ts`) is asked when a hub connection's
+    socket opens (`dialOnce`), in graphql-ws's `opened` event, which fires before
+    `connection_init` (`realtime.ts`), and when a grid program's socket opens
+    (`grid-program/host.ts`): another scheme, host or path in `socket.url` closes the socket
+    with nothing sent. **`http:` and `https:` are compared as `ws:` and `wss:`**: a browser's
+    socket, Node 24's built-in one and `ws` 8 all rewrite the scheme and report the
+    rewritten address with no redirect (run, not read). **The subscription is compared with
+    the address graphql-ws was handed (`dialedWsUrl`), never with `wsUrl` as it is when the
+    socket opens**, which a re-discovery or a server's word can have moved. A socket with no
+    `url` is not judged. The binary relay uses the platform's own `WebSocket` and is not
+    checked.
+  - Tests: `test/unit/credentials-stay-put.test.mjs` (real `ws` servers that refuse an
+    upgrade, close with a reason, and redirect). The pull request lists the mutations that
+    each fail it.
+  - **The grid-program host** relays a failed request's text into a sandboxed program that
+    is never given the grid token: a token that cannot travel is a fixed text there, and
+    any other failure's words go without the token.
+  - **Not changed:** the binary relay's constructor error is logged as it is (its
+    subprotocol is base64url, which no constructor refuses). Control characters other than
+    NUL, CR and LF pass `bearerHeader`, as they pass `Headers`. `NODE_DEBUG` prints the
+    connect URL, which is Node's: the README says so.
 
 **18.44.0: a game server hears what changed about its players, in two halves (2026-12-02,
 branch `feat/fleet-named-refusals-and-notices`; the Minecraft mod's MC-36, MC-37, MC-40,

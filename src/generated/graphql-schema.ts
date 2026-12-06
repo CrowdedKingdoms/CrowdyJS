@@ -927,6 +927,8 @@ export type App = {
   __typename?: 'App';
   /** Unique numeric identifier of the app (primary key). */
   appId: Scalars['BigInt']['output'];
+  /** Whether the fleet session that carries a player is told when that player's app state is written (a player-changed notice with what 8). False unless the app turned it on: a notice does not say who wrote, so a game server would be told of its own saves. playerChanges answers appStateChangedAt either way. Set with updateApp (manage_apps). */
+  appStateNotices: Scalars['Boolean']['output'];
   /** Resolved Application API base URL for SDK/runtime calls: the per-tenant URL for dedicated apps, or the shared platform URL for shared apps. Null for legacy or not-yet-deployed apps. */
   applicationApiUrl: Maybe<Scalars['String']['output']>;
   /** Grid permission keys a player's claim grants its owner on the claimed grid (claimGridOwnership), beside the player-code keys the owner's tier carries; for example update_voxel_data makes a claim buildable without a hub granting it. Never a player-code key; the grid's permission limits still cap them. Empty by default. Set with updateApp (manage_apps). */
@@ -1548,6 +1550,16 @@ export type AssignGroupToGridInput = {
   groupRoleId?: InputMaybe<Scalars['BigInt']['input']>;
   /** Runtime permission key strings to grant to the group/role. Each must be a known key in runtime_permissions, unique, and at most 64 chars. */
   permissionKeys: Array<Scalars['String']['input']>;
+};
+
+export type AssignSeatInput = {
+  appId: Scalars['BigInt']['input'];
+  planId: Scalars['BigInt']['input'];
+  /** Why, for the audit trail. */
+  reason: Scalars['String']['input'];
+  seatNo: Scalars['Int']['input'];
+  /** The account to seat. Null frees the seat. */
+  userId?: InputMaybe<Scalars['BigInt']['input']>;
 };
 
 /** Whether the account has a password set. Does not reveal whether the email is registered. */
@@ -2570,7 +2582,7 @@ export type CreateOrgTokenInput = {
   label?: InputMaybe<Scalars['String']['input']>;
   /** Organization to mint the token for (BigInt as string). */
   orgId: Scalars['BigInt']['input'];
-  /** What the token may do: 'players:mint' and 'players:manage' (org-managed players), 'fleet:session' (its game servers' fleet sessions and hub connections, and their read of when the players they carry last changed, playerChanges), in any combination. Omit for a token with no scope, which can do nothing. */
+  /** What the token may do: 'players:mint' and 'players:manage' (org-managed players), 'fleet:session' (its game servers' fleet sessions and hub connections, and their read of when the players they carry last changed, playerChanges), 'seats:manage' (seat plans in its apps: the seat check playerSeats, redeemSeatCode, beginSeatCheckout, seatPlans, issueSeatCode and releaseSeat), in any combination. Omit for a token with no scope, which can do nothing. */
   scopes?: InputMaybe<Array<Scalars['String']['input']>>;
 };
 
@@ -4036,6 +4048,8 @@ export type ExchangeManagedPlayerAssertionInput = {
   appId: Scalars['BigInt']['input'];
   /** The compact JWS your organization signed for this player (header alg EdDSA, ES256 or RS256 with a registered kid; claims iss, aud, sub, iat, exp at most 300 s after iat, a fresh jti, and optionally gamertag). Use each once. */
   assertion: Scalars['String']['input'];
+  /** The ticket a refused try of this sign-in was handed: extensions.queue.ticket of a PLATFORM_BUSY answer. Send it with the next try of the same sign-in (the same organization, app and player). Optional: the platform keeps the place of a sign-in itself while its ticket is good, so a try without the ticket stands in the same place. A ticket of another sign-in, a used one and an expired one are ignored. Read the place without trying the sign-in with signInQueue(tickets). */
+  queueTicket?: InputMaybe<Scalars['String']['input']>;
 };
 
 /** Input for exchangePortalCode: the destination game (public client) trades a one-time portal code for an app-scoped gameplay token. Public (the code + PKCE verifier authorize the call). */
@@ -4896,6 +4910,20 @@ export type GrantGridPermissionsInput = {
   userId: Scalars['BigInt']['input'];
 };
 
+export type GrantSeatPlanInput = {
+  appId: Scalars['BigInt']['input'];
+  /** The account that manages a new plan, if a player does. */
+  holderUserId?: InputMaybe<Scalars['BigInt']['input']>;
+  /** The plan is paid through this instant (ISO-8601, in the future). */
+  paidThrough: Scalars['DateTime']['input'];
+  /** An earlier plan granted by hand, to give it more time. Left out: a new plan. */
+  planId?: InputMaybe<Scalars['BigInt']['input']>;
+  /** Why, for the audit trail. */
+  reason: Scalars['String']['input'];
+  /** How many seats a new plan holds, from 1 to 100. */
+  seats: Scalars['Int']['input'];
+};
+
 /** OPERATOR: the result of a bulk grant by pattern. */
 export type GrantTierAccessByPatternResult = {
   __typename?: 'GrantTierAccessByPatternResult';
@@ -5634,6 +5662,8 @@ export type MintManagedPlayerTokenInput = {
   externalId: Scalars['String']['input'];
   /** Display name (at most 64 characters, none of them control, line-break or bidirectional-formatting characters). Set when the player is created; later sign-ins leave it (rename with updateManagedPlayer). */
   gamertag?: InputMaybe<Scalars['String']['input']>;
+  /** The ticket a refused try of this sign-in was handed: extensions.queue.ticket of a PLATFORM_BUSY answer. Send it with the next try of the same sign-in (the same organization, app and player). Optional: the platform keeps the place of a sign-in itself while its ticket is good, so a try without the ticket stands in the same place. A ticket of another sign-in, a used one and an expired one are ignored. Read the place without trying the sign-in with signInQueue(tickets). */
+  queueTicket?: InputMaybe<Scalars['String']['input']>;
   /** The region the player lives in, ISO 3166-2 within country (such as UA-30). Required in a country Crowded Kingdoms checks by region (territoryPolicies lists its regions): without it, or in a blocked region, the player is refused TERRITORY_NOT_SUPPORTED. Checked at each sign-in, not stored. */
   region?: InputMaybe<Scalars['String']['input']>;
   /** How long this sign-in lasts, in seconds (default and maximum: the org's settings). The app token refreshes (refreshAppToken) until then; after it, sign the player in again. */
@@ -5666,6 +5696,8 @@ export type Mutation = {
   assignGridOwnership: GridOwnership;
   /** Grant runtime permission keys to a group (optionally scoped to a single group role) on a grid by writing the `grid_group_grants` input table, then recompute the materialized effective ACL so every affected member gains the keys. Requires app-admin ('manage_apps'). Returns the grid's current group grants for the group. Use `grantGridPermissions` for per-user grants instead. */
   assignGroupToGrid: Array<GridGroupGrant>;
+  /** For support: puts an account in a seat by hand, replacing whoever held it, or frees the seat (userId null), without the holder's 30 day wait. An admin of the app's organization (manage_players) or an operator; recorded with the reason. NOT_FOUND for a plan or seat that is not this app's, CONFLICT when the account already holds another seat of the plan, BAD_USER_INPUT when userId is not an account. */
+  assignSeat: SeatPlanRecord;
   /** Record the user's consent for an (untrusted) app to receive app-scoped tokens via the portal. Called from the consent screen (Studio's hosted sign-in shows one) before createPortalAuthorizationCode. Idempotent. Requires a SESSION token. */
   authorizeApp: AppAuthorizationGrant;
   /** Ban a user from a channel: their membership (or a new row, for someone not yet in it) becomes 'banned', their roles go, Buddy stops routing the channel to and from them, and joining, requesting to join and being added are refused with GROUP_MEMBER_BANNED until unbanChannelMember. Leaving or removing does not lift a ban. Requires the 'manage_members' channel permission (app admins bypass). Never the channel's owner, never yourself. */
@@ -5676,6 +5708,8 @@ export type Mutation = {
   beginGamePublish: BeginGamePublishResult;
   /** Begin vaulting a card on the caller's player wallet (P4b): returns a Stripe SetupIntent client secret + publishable key for the browser to confirm. On success the card is saved for wallet auto-recharge and rent auto-renew. Closes the P2 gap where players had no card-setup path. */
   beginPlayerCardSetup: PlayerCardSetup;
+  /** Starts a checkout for a seat plan, before the buyer is sent to the seller. The answer's checkoutRef goes in the seat package's custom data, and the seller's payment event brings it back, which is how the plan finds its holder. With holderUserId (a purchase made in the game) that account holds the plan and takes its first seat when the payment arrives. Without it (a purchase on the web) the plan is managed with the answer's planKey. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT when holderUserId is not an account. */
+  beginSeatCheckout: SeatCheckout;
   /** ADMIN/DESTRUCTIVE: blocks an account platform-wide. Every session and app token it holds is revoked, its realtime sessions and ck-exec sockets (developer sessions too) end in every datacenter, its mods stop, and every later sign-in and request, on CK and on Crowd Altar, is refused with ACCOUNT_BLOCKED until `until` (or until unblockAccount when absent). Not yourself, not a super-admin. Requires a super-admin bearer game token. */
   blockAccount: AccountBlock;
   /** Block another player of the app: nothing of any kind (voice, video, text, direct messages) passes between the two, either way, enforced by the realtime servers for every session of both within a second, and hubs can ask (players.blocked). It also removes any contact or request between them. The blocked player is not told, and its contact requests to the caller are dropped. Blocking again changes nothing. At most 1,000 blocks per app (SOCIAL_LIMIT_REACHED). NOT_FOUND for a player the app does not know. Game plane: send the app-scoped token for this app to the app’s datacenter. */
@@ -5888,12 +5922,16 @@ export type Mutation = {
   grantGridPermissions: GridUserPermissions;
   /** Org dashboard shortcut: the authenticated caller grants themselves access to an app using its default active tier. Requires that the caller is an active member of the app's owning org OR holds the 'manage_access_tiers' permission on the app. ENTITLEMENT CHANGE: upserts an active grant and notifies the Application API. Errors if the app has no active tier, or the caller is neither a member nor a manager. */
   grantMyAppAccess: AppUserAccess;
+  /** For support: grants a seat plan by hand, paid through the instant given, or gives more time to one granted earlier (planId). It behaves as a bought plan does and has no renewal. An admin of the app's organization (manage_players) or an operator; recorded in the plan's audit trail with the reason. BAD_USER_INPUT for seats outside 1 to 100, a paidThrough that is not in the future, or a holderUserId that is not an account. */
+  grantSeatPlan: SeatPlanRecord;
   /** OPERATOR: grant every existing account a prefix*@domain pattern matches that has no grant -- for bot rosters created before the gate. The domain must be a reserved test domain or a company domain. Dry run by default. Refused on prod. */
   grantTierAccessByPattern: GrantTierAccessByPatternResult;
   /** Adds a user to an organization as a member. Requires the 'manage_members' permission on the target org (super admins bypass). */
   inviteOrgMember: OrgMember;
   /** Issue a standing grid claim invite (claim policy INVITE). Callable by designated approvers or studio staff holding manage_compute; the invitee then calls claimGridOwnership to take ownership. */
   issueGridClaimInvite: Scalars['Boolean']['output'];
+  /** Makes a code for a free seat of a plan, to give to a player. The code is returned this once and works for 30 days or until the plan ends. Asking again for the same seat makes a new code and ends the earlier one. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. A server names the plan's holder (holderUserId) or its planKey; an admin needs neither. NOT_FOUND for a plan or seat that is not this app's or that the holder or key does not manage. CONFLICT for a seat that is taken, and for a plan that is not ACTIVE or GRACE. */
+  issueSeatCode: SeatCode;
   /** Join a channel as the caller (subscribe to it). Honors the channel membership policy: open -> active immediately, request -> pending (a manager must approve), invite/admin -> rejected. On becoming active, Buddy is notified with the caller's effective send permission so routing starts. */
   joinChannel: GroupMember;
   /** Join a team as the caller. Honors the team membership policy: open -> active immediately, request -> pending (a manager must approve), invite/admin -> rejected. Banned users are rejected. No special permission required. */
@@ -5932,6 +5970,8 @@ export type Mutation = {
   recordPlayerAge: User;
   /** Store acceptance of the platform's current player documents (playerLegalDocuments) and, with appId, of the app's own (appRequiredDocuments), recorded with the app and the method. acceptLegal must be true. attestAgeOfMajority must be true too while the platform still uses the age-of-majority attestation (the player then counts as 18 or older); once players give a birth date instead (recordPlayerAge) it is ignored. A refused call stores nothing (LEGAL_ACCEPTANCE_REQUIRED). Idempotent for a version already stored. Requires a session token. Gameplay tokens stay refused until this has succeeded for the current documents. */
   recordPlayerConsents: Scalars['Boolean']['output'];
+  /** Gives a player the seat a code names: what a game server calls when a player types a seat code. The code is used up and the seat is the player's until its plan ends or its holder frees it. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. NOT_FOUND for a code that does not work, whatever the reason (mistyped, used, replaced, expired, or its plan has ended): the answer does not say which. CONFLICT when the player already holds a seat that admits them; the code is then not looked at and stays unused. RATE_LIMITED after five wrong codes for the same player in 15 minutes. BAD_USER_INPUT when userId is not an account. */
+  redeemSeatCode: PlayerSeat;
   /** Rotate the calling app token for a fresh one (same app, extended TTL). Call before the current token expires to keep playing without signing in again. Allowed for app-scoped tokens; re-checks entitlement. The old token stays valid for about a minute more, or until its own expiry if that is sooner, and it ends when the new one signs out. IF THE ANSWER NEVER ARRIVES (a timeout, a connection that dropped), call again with the token you still hold: within that minute the answer is the same new token, not another one. After it the old token is refused and the player signs in again. WHERE TO SEND CALLS AFTERWARDS: applicationApiUrl in the answer. A refresh is answered with the address of the server that answered it while that server stays in service, so the address differs from the one in use only when that server is about to be removed (or the call came through the shared origin): use the address each refresh answers. NATIVE CLIENTS: pass `currentServer` (the ip4 + clientPort serverWithLeastClients gave you) and the new token is authorized on that same Buddy -- read `authorizedServer` on the response: when it is set, keep your UDP session and just switch tokens; when it is null, call serverWithLeastClients for a fresh placement. `authorizedServer` is null when the node is gone, draining, Full, on the wrong shard -- or when it is NearCapacity / running hot and a Ready sibling has room: a refresh is the cheapest moment to rebalance a resident, so expect to be moved occasionally under load. Without `currentServer` the new token is not known to any Buddy until you call serverWithLeastClients. */
   refreshAppToken: AppTokenResponse;
   /** ORG TOKEN ONLY. Keep a fleet session: its expiry moves to 24 hours from now, with the same token and gameTokenId, and it is authorized again on a realtime server. Name the server the session is connected to (currentServer) and it stays there while that server still serves the app; leave it out, or name one that no longer serves, and the answer's server is a new one to connect to, which is how a session that a realtime server told to move finds its next server. Call it before expiresAt, from the same server, with the org token that opened the session (scope fleet:session). Refused NOT_FOUND for a session that has expired, was closed, or was opened with another org token: open a new one. The checks of openFleetSession apply again, so a session stops within a day of fleet sessions being switched off. */
@@ -5946,6 +5986,8 @@ export type Mutation = {
   releaseClaimedGrid: ReleaseClaimedGridResult;
   /** OPERATOR: release a legal hold. The hold stays as the record. Erasures it deferred resume once no other hold covers their accounts. */
   releaseLegalHold: LegalHold;
+  /** Frees a seat, so its plan's holder can give it to another player. The player who held it keeps their account and loses the seat at once. A holder may free the same seat again 30 days later; an admin at any time. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. A server names the plan's holder (holderUserId) or its planKey. NOT_FOUND for a plan or seat the caller does not manage. CONFLICT for a seat that is already free, and for one moved less than 30 days ago (the message gives the date). */
+  releaseSeat: SeatPlan;
   /** Remove a member from a channel. Requires the 'manage_members' channel permission, except that any member may remove themselves. Notifies Buddy to stop routing to the removed member. Returns true if a membership was removed. */
   removeChannelMember: Scalars['Boolean']['output'];
   /** Remove a contact, decline the other player’s request, or cancel the caller’s own: everything between the two players in the app goes, both ways. False when there was nothing. Game plane: send the app-scoped token for this app to the app’s datacenter. */
@@ -5956,6 +5998,8 @@ export type Mutation = {
   removeSharedPaymentMethod: Scalars['Boolean']['output'];
   /** Remove a member from a team. Requires the 'manage_members' team permission, except that any member may remove themselves. DESTRUCTIVE: drops the membership and its roles. Returns true if a membership was removed. */
   removeTeamMember: Scalars['Boolean']['output'];
+  /** Operator only. Applies a stored Tebex event again and answers its outcome: for one that failed, or one that was ignored before its package was mapped. Applying an event that was already applied changes nothing. NOT_FOUND for an id that was never stored. */
+  reprocessTebexEvent: Scalars['String']['output'];
   /** OPERATOR: erase the player-side content of a deleted account, as a deletion does: one deleted before account erasure existed (2026-10-23), or one whose erasure stopped after its retries (its attempts start again). Refused for an account that is not deleted. A legal hold defers it. */
   requestAccountErasure: AccountErasure;
   /** Ask another player of the app to be a contact. If they already asked the caller, both become contacts at once (ACCEPTED); asking again changes nothing. Refused while the caller has blocked them (unblockPlayer first). At most 100 requests may wait at once (SOCIAL_LIMIT_REACHED), and 1,000 contacts per app. NOT_FOUND for a player the app does not know. Game plane: send the app-scoped token for this app to the app’s datacenter. */
@@ -6116,12 +6160,20 @@ export type Mutation = {
   setPlayerTrialPool: PlayerTrialPoolSettings;
   /** Creates or updates a quota enforcement rule (idempotent upsert keyed by org/app/tier + metric + period) and returns it. Scope is inferred from the input ids: an app-scoped rule requires the 'manage_quotas' app permission, an org-scoped rule requires the 'manage_quotas' org permission, and a global rule (no org/app/tier) requires super admin. Changes which limit `effectiveQuota` resolves for the metric; does not retroactively alter past usage. */
   setQuota: ServiceQuota;
+  /** For support: revokes a seat plan, whatever the seller says of it, or lifts an earlier revocation. Its seats stop admitting their players at once; their accounts are untouched. An admin of the app's organization (manage_players) or an operator; recorded with the reason. NOT_FOUND for a plan that is not this app's. */
+  setSeatPlanRevoked: SeatPlanRecord;
+  /** OPERATOR ONLY. Switch the sign-in line of this tier on or off, at once and without a deploy. Off, a sign-in that cannot be taken is refused PLATFORM_BUSY with retryAfterMs and no queue, and an organization over its sign-ins a minute is refused RATE_LIMITED: what happened before there was a line. The places held when it is switched off are not kept. The switch stays as set until it is set again. Refused with SERVICE_UNAVAILABLE on an instance that has no shared store. */
+  setSignInQueue: SignInQueueState;
   /** ADMIN PRIVILEGE CHANGE: grants or revokes platform super-admin on the target user, changing their privileges across the whole platform. Requires a super-admin bearer game token (and the management API enabled). */
   setSuperAdmin: User;
   /** Replace a member's roles with the given set (not additive — roles not listed are removed). Requires the 'manage_roles' team permission (app admins bypass). */
   setTeamMemberRoles: GroupMember;
   /** Set who may create teams in an app and the default membership policy for new teams. Requires app-admin ('manage_apps'). Affects future team creation only, not existing teams. */
   setTeamPolicy: AppGroupPolicy;
+  /** Operator only. Says which Tebex package sells seats: its id in Tebex, the app the seats are for, and the seats one unit grants. A payment for a package that is not mapped changes nothing and is stored, so it can be applied afterwards with reprocessTebexEvent. A plan keeps the seat count it was made with. Recorded with the reason. BAD_USER_INPUT for seats outside 1 to 100 and for an app that does not exist. */
+  setTebexSeatPackage: TebexSeatPackage;
+  /** Operator only. Sets the Tebex webhook's switches: webhookEnabled (off refuses deliveries with 503, so Tebex sends them again later) and acceptTestPayments (off ignores payments made with Tebex's Test Payments method, as a production environment must). Recorded with the reason. */
+  setTebexSeats: TebexSeatsStatus;
   /** OPERATOR ONLY. Block or open a country or (with regionCode) one of its regions, or set its minimum age, with the reason on record. Every instance applies it within a minute; players already signed in there are refused at their next refresh. */
   setTerritoryPolicy: TerritoryPolicy;
   /** SUPER ADMIN: set this tier to OBSERVE (log what would be refused) or ENFORCE. Refused on prod, where the gate is always off. */
@@ -6164,7 +6216,7 @@ export type Mutation = {
   updateActor: Actor;
   /** Replaces an actor’s `publicState` and/or `privateState` blobs (fields omitted from `input` are left unchanged). OWNER-EXCLUSIVE: only the actor’s owner may write (throws Unauthorized otherwise). Game-plane: requires an app token for the actor’s app (a session token or another app’s token is answered NotFound). `uuid` is the 32-character ASCII actor id; blobs are base64-encoded binary. */
   updateActorState: Actor;
-  /** Update mutable fields of an existing app (name, description, visibility, status, metadata, wildernessWritesOpen, claimOwnerKeys, replayLoggingEnabled, replayLoggingRecordsMedia, replayLoggingRecordsVoice, replayLoggingRecordsVideo, minPlayerAge, idleTimeoutSeconds, maxVoiceSpeakers, maxVideoSpeakers); only fields present in the input are changed. Turning replayLoggingEnabled on is refused with INPUT_LOG_FUNDS_NEEDED unless the org's wallet can spend at least the projected cost of keeping one retention period of the app's recent traffic (extensions.requiredMicrousd and spendableMicrousd say how much), or the org is billing-exempt; recordings already kept go on billing after it is turned off, until they age out. Turning it off is refused with SAFETY_LOG_REQUIRED while the app admits players under 18. Requires the 'manage_apps' permission on the app (resolved via its org); super admins bypass. Use this to publish (status=LIVE), change visibility (PUBLIC lists the app in the marketplace), or restore an archived app (status back to DRAFT/LIVE); a restore counts against the cap of 10 apps for an organization without a funded wallet or auto-billing (APP_LIMIT_REACHED). Throws if the app id does not exist. */
+  /** Update mutable fields of an existing app (name, description, visibility, status, metadata, wildernessWritesOpen, claimOwnerKeys, replayLoggingEnabled, replayLoggingRecordsMedia, replayLoggingRecordsVoice, replayLoggingRecordsVideo, minPlayerAge, idleTimeoutSeconds, maxVoiceSpeakers, maxVideoSpeakers, appStateNotices); only fields present in the input are changed. Turning replayLoggingEnabled on is refused with INPUT_LOG_FUNDS_NEEDED unless the org's wallet can spend at least the projected cost of keeping one retention period of the app's recent traffic (extensions.requiredMicrousd and spendableMicrousd say how much), or the org is billing-exempt; recordings already kept go on billing after it is turned off, until they age out. Turning it off is refused with SAFETY_LOG_REQUIRED while the app admits players under 18. Requires the 'manage_apps' permission on the app (resolved via its org); super admins bypass. Use this to publish (status=LIVE), change visibility (PUBLIC lists the app in the marketplace), or restore an archived app (status back to DRAFT/LIVE); a restore counts against the cap of 10 apps for an organization without a funded wallet or auto-billing (APP_LIMIT_REACHED). Throws if the app id does not exist. */
   updateApp: App;
   /** Updates an avatar’s mutable fields (currently `name`) and returns it. OWNER-EXCLUSIVE: only the avatar’s owner may call this (throws Unauthorized otherwise). Requires a valid game token. To change state blobs use `updateAvatarState`. */
   updateAvatar: Avatar;
@@ -6274,6 +6326,11 @@ export type MutationAssignGroupToGridArgs = {
 };
 
 
+export type MutationAssignSeatArgs = {
+  input: AssignSeatInput;
+};
+
+
 export type MutationAuthorizeAppArgs = {
   input: AuthorizeAppInput;
 };
@@ -6295,6 +6352,12 @@ export type MutationBanTeamMemberArgs = {
 
 export type MutationBeginGamePublishArgs = {
   input: BeginGamePublishInput;
+};
+
+
+export type MutationBeginSeatCheckoutArgs = {
+  appId: Scalars['BigInt']['input'];
+  holderUserId?: InputMaybe<Scalars['BigInt']['input']>;
 };
 
 
@@ -6881,6 +6944,11 @@ export type MutationGrantMyAppAccessArgs = {
 };
 
 
+export type MutationGrantSeatPlanArgs = {
+  input: GrantSeatPlanInput;
+};
+
+
 export type MutationGrantTierAccessByPatternArgs = {
   dryRun?: InputMaybe<Scalars['Boolean']['input']>;
   emailPattern: Scalars['String']['input'];
@@ -6896,6 +6964,11 @@ export type MutationIssueGridClaimInviteArgs = {
   appId: Scalars['BigInt']['input'];
   gridId: Scalars['BigInt']['input'];
   inviteeUserId: Scalars['BigInt']['input'];
+};
+
+
+export type MutationIssueSeatCodeArgs = {
+  input: SeatOfPlanInput;
 };
 
 
@@ -6995,6 +7068,13 @@ export type MutationRecordPlayerConsentsArgs = {
 };
 
 
+export type MutationRedeemSeatCodeArgs = {
+  appId: Scalars['BigInt']['input'];
+  code: Scalars['String']['input'];
+  userId: Scalars['BigInt']['input'];
+};
+
+
 export type MutationRefreshAppTokenArgs = {
   currentServer?: InputMaybe<CurrentServerInput>;
 };
@@ -7031,6 +7111,11 @@ export type MutationReleaseLegalHoldArgs = {
 };
 
 
+export type MutationReleaseSeatArgs = {
+  input: SeatOfPlanInput;
+};
+
+
 export type MutationRemoveChannelMemberArgs = {
   groupId: Scalars['BigInt']['input'];
   userId: Scalars['BigInt']['input'];
@@ -7060,6 +7145,11 @@ export type MutationRemoveSharedPaymentMethodArgs = {
 export type MutationRemoveTeamMemberArgs = {
   groupId: Scalars['BigInt']['input'];
   userId: Scalars['BigInt']['input'];
+};
+
+
+export type MutationReprocessTebexEventArgs = {
+  eventId: Scalars['String']['input'];
 };
 
 
@@ -7510,6 +7600,16 @@ export type MutationSetQuotaArgs = {
 };
 
 
+export type MutationSetSeatPlanRevokedArgs = {
+  input: SetSeatPlanRevokedInput;
+};
+
+
+export type MutationSetSignInQueueArgs = {
+  enabled: Scalars['Boolean']['input'];
+};
+
+
 export type MutationSetSuperAdminArgs = {
   userId: Scalars['BigInt']['input'];
   value: Scalars['Boolean']['input'];
@@ -7523,6 +7623,16 @@ export type MutationSetTeamMemberRolesArgs = {
 
 export type MutationSetTeamPolicyArgs = {
   input: SetTeamPolicyInput;
+};
+
+
+export type MutationSetTebexSeatPackageArgs = {
+  input: SetTebexSeatPackageInput;
+};
+
+
+export type MutationSetTebexSeatsArgs = {
+  input: SetTebexSeatsInput;
 };
 
 
@@ -8820,6 +8930,25 @@ export type PlayerRuntimeState = {
   userId: Scalars['BigInt']['output'];
 };
 
+/** The seat one player holds in an app. A player the answer leaves out holds no seat and never has. `seated` is the question a game server asks: true while the seat's plan is ACTIVE or GRACE. */
+export type PlayerSeat = {
+  __typename?: 'PlayerSeat';
+  /** When the seat stops admitting the player unless the plan renews first. Ask again at or after this time. */
+  accessUntil: Maybe<Scalars['DateTime']['output']>;
+  /** The end of the period paid for. After it the plan is in GRACE or has ended. */
+  paidThrough: Maybe<Scalars['DateTime']['output']>;
+  /** The plan the seat belongs to (BigInt as a decimal string). */
+  planId: Scalars['BigInt']['output'];
+  /** The seat within its plan, from 1. */
+  seatNo: Scalars['Int']['output'];
+  /** Whether the seat admits the player now. False for a seat whose plan has ended or been revoked: the player is one whose seat ran out, not one who never had a seat. */
+  seated: Scalars['Boolean']['output'];
+  /** The state of the seat's plan. */
+  state: SeatState;
+  /** The player (BigInt as a decimal string). */
+  userId: Scalars['BigInt']['output'];
+};
+
 /** A player's self-set spend cap (06 §2a): a daily/monthly ceiling globally or per app. The effective runtime limit is min(developer policy, self-cap, wallet balance); hitting a cap pauses that player's mods with PLAYER_SPEND_CAP, never their play. */
 export type PlayerSpendCap = {
   __typename?: 'PlayerSpendCap';
@@ -9493,6 +9622,8 @@ export type Query = {
   playerRateMarkup: Scalars['Int']['output'];
   /** The caller's per-app player runtime gate states. Only apps where the gate has ever acted appear; absence means active. 'denied' with PLAYER_WALLET_EMPTY or PLAYER_SPEND_CAP pauses that player's grid compute only — play is never touched. */
   playerRuntimeStates: Array<PlayerRuntimeState>;
+  /** The seat check: for up to 1,000 players of one app, the seat each holds. A game server asks it when a player joins and again at or after the answer's accessUntil, or every few minutes for the players it carries, since a refund ends a seat at once. A player who is left out holds no seat. `seated` is true while the seat's plan is ACTIVE or GRACE. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT for more than 1,000 ids. */
+  playerSeats: Array<PlayerSeat>;
   /** The caller's self-set spend caps (global and per-app) with running counters. The effective runtime limit is min(developer policy, self-cap, wallet balance). */
   playerSpendCaps: Array<PlayerSpendCap>;
   /** PUBLIC: no authentication required. The player compute trial on this tier: its monthly budget, and from when it is one trial per player across an organization's apps. Read-only. */
@@ -9520,10 +9651,18 @@ export type Query = {
   runtimePermissions: Array<Scalars['String']['output']>;
   /** The app's safety reports, newest first, with open CHILD_SAFETY reports ahead of the rest; only those with the given status if one is given. At most `first` (default 50, at most 200). Requires 'moderate_safety' on the app (an org role, or the org's admins); super admins bypass. Send the identity session to the app's datacenter. */
   safetyReports: Array<SafetyReport>;
+  /** For support: seat plans in full, with their payments, the accounts in their seats and their audit trail. Find them by planId, by providerRef (the seller's subscription reference or a transaction id, as on the buyer's receipt) or by userId (a player who holds a seat or a plan). Give exactly one. An admin of the app's organization, with a session holding manage_players, or a Crowded Kingdoms operator. Refused FORBIDDEN otherwise. */
+  seatPlanRecords: Array<SeatPlanRecord>;
+  /** The seat plans a holder manages, newest first: by holderUserId, the plans that account holds, or by planKey, the plan that key manages. Give exactly one. The answer is empty until the seller's payment event has arrived, so a join page asks again every few seconds after its buyer returns from checkout. Seats are shown as taken or free, never with the player who holds them. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT with neither or both. */
+  seatPlans: Array<SeatPlan>;
   /** Pick a low-load game server for a native (direct-UDP) client to connect to: returns a random server from the least-loaded ~20% (by client count) of ReadyForClients servers to spread load, always CO-LOCATED with the datacenter that holds the data for this app (all rows for one app live in a single datacenter). This REFUSES rather than returning a Buddy elsewhere, because every gameplay write for the session would otherwise cross datacenters — invisible, because each write still succeeds — and the refusal tells you which of three situations you are in. If you reached the wrong datacenter (the shared entry name resolves to all of them, so this is the common case for a client that has not re-discovered) it is WRONG_DATACENTER, carrying applicationApiUrl and applicationApiWsUrl in extensions: reconnect there and retry, which the CrowdyJS and CrowdyCPP clients do for you. If the app’s own datacenter is not serving at all it is APP_UNAVAILABLE, deliberately with no endpoint. Only when this IS the app’s datacenter and it has no healthy co-located Buddy is it NO_LOCAL_BUDDY — also with no endpoint, because there is nowhere else to go; that one needs an operator. Requires a bearer game token; as a side effect it authorizes that token’s P2P session with the chosen Buddy so the native client’s spatial datagrams are accepted. Connect the native client to the returned ip4 and clientPort. Browser clients should instead use the UDP proxy (connectUdpProxy / udpNotifications) and do not need this. */
   serverWithLeastClients: ServerStatus;
   /** @deprecated Legacy monthly app-slot subscription catalog. New shared publishes use wallet usage billing only. */
   sharedEnvPlans: Array<SharedEnvPlan>;
+  /** Where sign-ins stand in the line, for the tickets a refused sign-in was handed (extensions.queue.ticket of a PLATFORM_BUSY answer from mintManagedPlayerToken, exchangeManagedPlayerAssertion or signInWithMinecraft). Use it to show a player their place and wait without trying the sign-in again: it attempts nothing, and costs the platform far less than a sign-in. Answers in the order asked, for at most 1000 tickets a call (BAD_REQUEST past that). When ready is true, try the sign-in with the ticket. When expired is true, try the sign-in without it. A string that is not a ticket answers as an expired one. Needs no credential: a ticket says nothing about who it is for, and is good only for the sign-in it was handed to. An org token, a session or no bearer at all may call it. Reads are counted by network address, in tickets: a game server can read the places of thousands of waiting players every second, and a string the platform did not sign counts for many tickets. An address past its count is refused RATE_LIMITED with extensions.retryAfterMs, the time to wait before asking again. */
+  signInQueue: Array<SignInQueuePlace>;
+  /** OPERATOR ONLY. The sign-in line of this tier: whether it is on, how many wait, how fast it moves, the instances heard from, and the organizations whose own line somebody waits in. */
+  signInQueueState: SignInQueueState;
   /** Fetch one team by id. Errors if the id is not a team. */
   team: Group;
   /** List the members of a team (including pending requests, each with their status and roles). */
@@ -9534,6 +9673,10 @@ export type Query = {
   teamRoles: Array<GroupRole>;
   /** List all active teams in an app (not just the caller's). */
   teams: Array<Group>;
+  /** Operator only. The Tebex webhook in this environment: whether a secret is configured, its switches, the sender address check, the packages that sell seats, and how many events arrived and failed. */
+  tebexSeatsStatus: TebexSeatsStatus;
+  /** Operator only. Stored Tebex webhook events, newest first. With onlyUnapplied, those that failed, were ignored or are still marked received. */
+  tebexWebhookEvents: Array<TebexWebhookEvent>;
   /** The countries Crowded Kingdoms lists, by code, then the regions it lists (regionCode, ISO 3166-2): those it does not serve ('blocked': sign-up and play refused with TERRITORY_NOT_SUPPORTED, by the country a player gives or the country and region it connects from) and those with a minimum age above 13. A country not listed is open at the platform's minimum. A country with a region listed is checked by region, and a connection from it whose region cannot be told is refused. Public, so a sign-up form can say so before an account exists. */
   territoryPolicies: Array<TerritoryPolicy>;
   /** OPERATOR: who on this tier would be refused -- counts, a page of refused accounts with what they hold, and organizations with no admitted member. Reads every account; for review, not for polling. Refused on prod. */
@@ -10472,6 +10615,12 @@ export type QueryPlayerRateMarkupArgs = {
 };
 
 
+export type QueryPlayerSeatsArgs = {
+  appId: Scalars['BigInt']['input'];
+  userIds: Array<Scalars['BigInt']['input']>;
+};
+
+
 export type QueryPlayerUsageChargesArgs = {
   appId?: InputMaybe<Scalars['BigInt']['input']>;
   limit?: InputMaybe<Scalars['Int']['input']>;
@@ -10512,6 +10661,26 @@ export type QuerySafetyReportsArgs = {
 };
 
 
+export type QuerySeatPlanRecordsArgs = {
+  appId: Scalars['BigInt']['input'];
+  planId?: InputMaybe<Scalars['BigInt']['input']>;
+  providerRef?: InputMaybe<Scalars['String']['input']>;
+  userId?: InputMaybe<Scalars['BigInt']['input']>;
+};
+
+
+export type QuerySeatPlansArgs = {
+  appId: Scalars['BigInt']['input'];
+  holderUserId?: InputMaybe<Scalars['BigInt']['input']>;
+  planKey?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type QuerySignInQueueArgs = {
+  tickets: Array<Scalars['String']['input']>;
+};
+
+
 export type QueryTeamArgs = {
   groupId: Scalars['BigInt']['input'];
 };
@@ -10534,6 +10703,12 @@ export type QueryTeamRolesArgs = {
 
 export type QueryTeamsArgs = {
   appId: Scalars['BigInt']['input'];
+};
+
+
+export type QueryTebexWebhookEventsArgs = {
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  onlyUnapplied?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
 
@@ -11121,6 +11296,158 @@ export type SavedPaymentMethod = {
   status: Scalars['String']['output'];
 };
 
+/** What a checkout for a seat plan starts with. Put `checkoutRef` in the `custom` data of the seat package when you add it to the seller's basket, under the key `customKey`. Keep `planKey` for a buyer who has no account: it is the only way that buyer manages the plan, and it is returned this once. */
+export type SeatCheckout = {
+  __typename?: 'SeatCheckout';
+  /** The reference the seller returns with its payment events. It is not a secret. Send it as the package's custom data: `{ "ck_checkout": "<checkoutRef>" }`. */
+  checkoutRef: Scalars['String']['output'];
+  /** The key of the basket's custom data that carries `checkoutRef`: ck_checkout. */
+  customKey: Scalars['String']['output'];
+  /** The secret that manages the plan this checkout pays for (seatPlans, issueSeatCode, releaseSeat). Never send it to the seller or put it in a URL the seller sees. Not needed when the checkout named a holder. */
+  planKey: Scalars['String']['output'];
+};
+
+/** A new seat code. It is shown this once: asking again for the same seat makes a new code and ends this one. */
+export type SeatCode = {
+  __typename?: 'SeatCode';
+  /** The code a player types, 16 letters and digits in four groups. Case, spaces and dashes do not matter when it is redeemed. */
+  code: Scalars['String']['output'];
+  /** When the code stops working if unused. */
+  expiresAt: Scalars['DateTime']['output'];
+  seatNo: Scalars['Int']['output'];
+};
+
+/** Names a seat of a plan and shows the caller may manage it: `holderUserId`, the account that holds the plan, or `planKey`, the plan's secret. An admin's session needs neither. */
+export type SeatOfPlanInput = {
+  /** One of the organization's apps (BigInt as a decimal string). */
+  appId: Scalars['BigInt']['input'];
+  /** The player on whose behalf a game server acts. It must be the account that holds the plan. */
+  holderUserId?: InputMaybe<Scalars['BigInt']['input']>;
+  planId: Scalars['BigInt']['input'];
+  /** The plan's key, from beginSeatCheckout. */
+  planKey?: InputMaybe<Scalars['String']['input']>;
+  /** The seat within the plan, from 1. */
+  seatNo: Scalars['Int']['input'];
+};
+
+/** A seat plan as its holder sees it: its state, its dates and its seats. */
+export type SeatPlan = {
+  __typename?: 'SeatPlan';
+  /** When the seats stop admitting their players unless it renews. */
+  accessUntil: Maybe<Scalars['DateTime']['output']>;
+  /** Whether the buyer has asked the seller to cancel. The seats stay to the end of the period paid for. */
+  cancelPending: Scalars['Boolean']['output'];
+  /** The end of the period paid for. */
+  paidThrough: Maybe<Scalars['DateTime']['output']>;
+  /** The plan (BigInt as a decimal string). */
+  planId: Scalars['BigInt']['output'];
+  seats: Array<SeatPlanSeat>;
+  state: SeatState;
+};
+
+/** One row of a seat plan's audit trail. */
+export type SeatPlanEvent = {
+  __typename?: 'SeatPlanEvent';
+  /** Who did it: tebex, org_token:<id> or user:<id>. */
+  actor: Scalars['String']['output'];
+  at: Scalars['DateTime']['output'];
+  detail: Maybe<Scalars['String']['output']>;
+  /** What happened: the seller's event type, or seat_redeemed, seat_code_issued, seat_released, plan_granted_by_hand and the like. */
+  kind: Scalars['String']['output'];
+  seatNo: Maybe<Scalars['Int']['output']>;
+  userId: Maybe<Scalars['BigInt']['output']>;
+};
+
+/** One payment the seller reported for a seat plan. */
+export type SeatPlanPayment = {
+  __typename?: 'SeatPlanPayment';
+  amount: Maybe<Scalars['String']['output']>;
+  currency: Maybe<Scalars['String']['output']>;
+  methodName: Maybe<Scalars['String']['output']>;
+  paidAt: Scalars['DateTime']['output'];
+  /** The end of the period this payment bought. */
+  periodEnd: Scalars['DateTime']['output'];
+  /** Where `periodEnd` comes from: provider (the seller's next payment date), estimate (one month after the payment, until the seller says) or manual. */
+  periodSource: Scalars['String']['output'];
+  /** paid, disputed, refunded or chargeback. */
+  status: Scalars['String']['output'];
+  statusAt: Scalars['DateTime']['output'];
+  /** The seller's transaction id. */
+  transactionId: Scalars['String']['output'];
+};
+
+/** A seat plan in full, for an admin: the purchase, its payments, its seats with the accounts that hold them, and its audit trail (the newest 200 rows). */
+export type SeatPlanRecord = {
+  __typename?: 'SeatPlanRecord';
+  accessUntil: Maybe<Scalars['DateTime']['output']>;
+  appId: Scalars['BigInt']['output'];
+  cancelAbortedAt: Maybe<Scalars['DateTime']['output']>;
+  cancelRequestedAt: Maybe<Scalars['DateTime']['output']>;
+  checkoutRef: Maybe<Scalars['String']['output']>;
+  createdAt: Scalars['DateTime']['output'];
+  /** ended, refunded or chargeback, once one of them applies. */
+  endReason: Maybe<Scalars['String']['output']>;
+  events: Array<SeatPlanEvent>;
+  holderUserId: Maybe<Scalars['BigInt']['output']>;
+  packageId: Maybe<Scalars['BigInt']['output']>;
+  paidThrough: Maybe<Scalars['DateTime']['output']>;
+  payments: Array<SeatPlanPayment>;
+  planId: Scalars['BigInt']['output'];
+  /** tebex or manual. */
+  provider: Scalars['String']['output'];
+  providerEndedAt: Maybe<Scalars['DateTime']['output']>;
+  /** The seller's subscription reference, or the transaction id of a single payment. */
+  providerRef: Scalars['String']['output'];
+  recurring: Scalars['Boolean']['output'];
+  revokedAt: Maybe<Scalars['DateTime']['output']>;
+  revokedReason: Maybe<Scalars['String']['output']>;
+  seatCount: Scalars['Int']['output'];
+  seats: Array<SeatPlanSeatRecord>;
+  state: SeatState;
+  /** Whether it was bought with the seller's test payment method. */
+  testPayment: Scalars['Boolean']['output'];
+};
+
+/** One seat of a plan, as its holder sees it. It says whether the seat is taken, never by whom: a seat code tells the buyer nothing about the player who used it. */
+export type SeatPlanSeat = {
+  __typename?: 'SeatPlanSeat';
+  /** When the unused code stops working. */
+  codeExpiresAt: Maybe<Scalars['DateTime']['output']>;
+  /** Whether an unused code for the seat is out. The code itself is shown only when it is made. */
+  codeOutstanding: Scalars['Boolean']['output'];
+  /** When the holder may next free this seat. Null: now. A seat can be freed 30 days after it was last freed. */
+  movableAt: Maybe<Scalars['DateTime']['output']>;
+  /** The seat within its plan, from 1. */
+  seatNo: Scalars['Int']['output'];
+  /** Whether a player holds the seat. */
+  taken: Scalars['Boolean']['output'];
+  /** Whether the player who holds it is the plan's own holder. */
+  takenByHolder: Scalars['Boolean']['output'];
+};
+
+/** One seat of a plan, with the account that holds it. */
+export type SeatPlanSeatRecord = {
+  __typename?: 'SeatPlanSeatRecord';
+  assignedAt: Maybe<Scalars['DateTime']['output']>;
+  codeExpiresAt: Maybe<Scalars['DateTime']['output']>;
+  codeOutstanding: Scalars['Boolean']['output'];
+  releasedAt: Maybe<Scalars['DateTime']['output']>;
+  seatNo: Scalars['Int']['output'];
+  userId: Maybe<Scalars['BigInt']['output']>;
+};
+
+/** The state of a seat plan, and so of every seat in it. A seat admits its player while the plan is ACTIVE or GRACE. Ending a plan never changes the player's account or sign-in. */
+export enum SeatState {
+  /** Paid for now. */
+  Active = 'ACTIVE',
+  /** The plan is over: it was cancelled and its paid period ran out, a renewal failed for good, or the seller ended it. */
+  Ended = 'ENDED',
+  /** The renewal date has passed and the seller is still retrying the payment. Seats still admit their players. */
+  Grace = 'GRACE',
+  /** The payment was refunded or lost in a dispute, or an admin revoked the plan. */
+  Revoked = 'REVOKED'
+}
+
 /** Result of an operator test send. */
 export type SendTestEmailResult = {
   __typename?: 'SendTestEmailResult';
@@ -11693,6 +12020,15 @@ export type SetRateCardResult = {
   entry: RateCardEntryType;
 };
 
+export type SetSeatPlanRevokedInput = {
+  appId: Scalars['BigInt']['input'];
+  planId: Scalars['BigInt']['input'];
+  /** Why, for the audit trail. */
+  reason: Scalars['String']['input'];
+  /** True revokes the plan. False lifts an earlier revocation. */
+  revoked: Scalars['Boolean']['input'];
+};
+
 /** Set the per-app team creation/membership policy (app-admin only). */
 export type SetTeamPolicyInput = {
   /** The app (tenant) whose team policy to set. */
@@ -11705,6 +12041,26 @@ export type SetTeamPolicyInput = {
   maxGroupsPerUser?: InputMaybe<Scalars['Int']['input']>;
   /** Optional cap on members per team (null = unlimited). */
   maxMembers?: InputMaybe<Scalars['Int']['input']>;
+};
+
+export type SetTebexSeatPackageInput = {
+  /** False stops new plans from this package. Default true. */
+  active?: InputMaybe<Scalars['Boolean']['input']>;
+  /** The app its seats are for. */
+  appId: Scalars['BigInt']['input'];
+  /** The package's id in Tebex. */
+  packageId: Scalars['BigInt']['input'];
+  reason: Scalars['String']['input'];
+  /** Seats per unit, from 1 to 100. */
+  seats: Scalars['Int']['input'];
+};
+
+export type SetTebexSeatsInput = {
+  /** False ignores payments made with Tebex's Test Payments method. A production environment sets it. */
+  acceptTestPayments?: InputMaybe<Scalars['Boolean']['input']>;
+  reason: Scalars['String']['input'];
+  /** False refuses deliveries with 503, so Tebex sends them again later. */
+  webhookEnabled?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
 /** An operator’s change to the policy of one country, or of one of its regions. */
@@ -11741,6 +12097,64 @@ export type SharedEnvPlan = {
   status: Scalars['String']['output'];
 };
 
+/** An API instance, as the sign-in line hears from it. */
+export type SignInQueueInstance = {
+  __typename?: 'SignInQueueInstance';
+  /** Milliseconds since it was last heard from. */
+  heardMsAgo: Scalars['Int']['output'];
+  /** The instance: its host, process and a random tag. */
+  id: Scalars['String']['output'];
+  /** Checks of a Minecraft account a second it may ask of Mojang. 0 while it is backing off after Mojang refused it. */
+  mojangRatePerSecond: Scalars['Float']['output'];
+  /** Sign-ins a second it says it can take. */
+  ratePerSecond: Scalars['Float']['output'];
+};
+
+/** An organization's own line: its players waiting because it is over its sign-ins a minute. */
+export type SignInQueueOrganization = {
+  __typename?: 'SignInQueueOrganization';
+  /** How many wait in it. */
+  length: Scalars['Int']['output'];
+  /** The organization. */
+  orgId: Scalars['BigInt']['output'];
+  /** Sign-ins a second it moves at: the organization's sign-ins a minute, over 60. */
+  ratePerSecond: Scalars['Float']['output'];
+};
+
+/** Where one ticket stands in the sign-in line: how many are ahead, the wait estimated now, and whether to try the sign-in. */
+export type SignInQueuePlace = {
+  __typename?: 'SignInQueuePlace';
+  /** The platform's estimate, now, of the wait until this sign-in's turn, in milliseconds. It can grow: the line moves at what the platform is taking. 0 when the turn has come. */
+  estimatedWaitMs: Scalars['Int']['output'];
+  /** True when the ticket is no longer good: it was used for a sign-in, its turn passed more than a minute ago, the sign-in holds a newer ticket, or it is not a ticket. Sign in without it: a new one is handed out if there is still a wait. */
+  expired: Scalars['Boolean']['output'];
+  /** How many are ahead of this sign-in. 0 when its turn has come, and for an expired ticket. */
+  place: Scalars['Int']['output'];
+  /** True when the turn has come: try the sign-in now, with the ticket. A turn is kept for one minute. */
+  ready: Scalars['Boolean']['output'];
+};
+
+/** The sign-in line of this tier, for an operator: whether it is on, how long it is, how fast it moves, and who is heard from. */
+export type SignInQueueState = {
+  __typename?: 'SignInQueueState';
+  /** Whether the line is switched on (setSignInQueue). Off, sign-in behaves as it did before there was a line. */
+  enabled: Scalars['Boolean']['output'];
+  /** The instances heard from in the last five seconds. */
+  instances: Array<SignInQueueInstance>;
+  /** How many sign-ins wait in the line for the tier. */
+  length: Scalars['Int']['output'];
+  /** How many Minecraft sign-ins wait for Mojang's check. */
+  mojangLength: Scalars['Int']['output'];
+  /** Checks a second the instances may ask of Mojang between them. 0 while every instance is backing off. */
+  mojangRatePerSecond: Scalars['Float']['output'];
+  /** The organizations whose own line somebody waits in, at most 256 of them. */
+  organizations: Array<SignInQueueOrganization>;
+  /** Sign-ins a second the line moves at: the sum of what the instances heard from in the last five seconds say they can take. */
+  ratePerSecond: Scalars['Float']['output'];
+  /** Whether the instance that answered reaches the shared store. False, that instance signs players in without a line until it does. */
+  reachable: Scalars['Boolean']['output'];
+};
+
 /** A Minecraft player signing in to one of Crowded Kingdoms’ own apps (signInWithMinecraft). */
 export type SignInWithMinecraftInput = {
   /** The documents the player accepted in game: every one playerLegalDocuments and appRequiredDocuments(appId) name, at those versions. They are recorded with method IN_GAME. */
@@ -11753,6 +12167,8 @@ export type SignInWithMinecraftInput = {
   country: Scalars['String']['input'];
   /** True when a player under 18 confirms that a parent or guardian agreed. Required true under 18; ignored at 18 or over. */
   parentalConfirmation?: InputMaybe<Scalars['Boolean']['input']>;
+  /** The ticket a refused try of this sign-in was handed: extensions.queue.ticket of a PLATFORM_BUSY answer. Send it with the next try of the same sign-in (the same organization, app and player). Optional: the platform keeps the place of a sign-in itself while its ticket is good, so a try without the ticket stands in the same place. A ticket of another sign-in, a used one and an expired one are ignored. Read the place without trying the sign-in with signInQueue(tickets). */
+  queueTicket?: InputMaybe<Scalars['String']['input']>;
   /** The serverId from minecraftChallenge, after the client joined it through Mojang’s session service. */
   serverId: Scalars['String']['input'];
   /** The Minecraft account name the client is signed in with (1-16 letters, digits and underscores). */
@@ -11824,6 +12240,49 @@ export type Subscription = {
   __typename?: 'Subscription';
   /** Realtime downlink from the game server: spatial notifications and responses, GenericErrorResponse (errors from your sends, correlated by sequenceNumber), and RealtimeConnectionEvent (lifecycle/setup failures). Requires a bearer game token AND an appId-scoped connection — the appId is read from the graphql-transport-ws connection (game tokens are app-agnostic and one UDP socket is shared across apps, so an app-agnostic subscription is rejected with a RealtimeConnectionEvent code APP_ID_REQUIRED, and a missing/invalid token with AUTH_REQUIRED). On subscribe, opens a UDP proxy session if none exists (binds to the least-loaded game server); open/transport failures are delivered as RealtimeConnectionEvent (code UDP_PROXY_CONNECTION_FAILED) and then the stream ends. Only this app’s spatial fan-out is delivered; appId-less control frames always pass. Subscribe before/while sending so async results are not missed. Unsubscribing stops delivery only — it does NOT close the UDP session; call disconnectUdpProxy (or rely on the server inactivity timeout) to release it. */
   udpNotifications: Maybe<UdpNotification>;
+};
+
+/** A Tebex package that sells seats. */
+export type TebexSeatPackage = {
+  __typename?: 'TebexSeatPackage';
+  active: Scalars['Boolean']['output'];
+  /** The app its seats are for. */
+  appId: Scalars['BigInt']['output'];
+  /** The package's id in Tebex. */
+  packageId: Scalars['BigInt']['output'];
+  /** The seats one unit of the package grants. */
+  seats: Scalars['Int']['output'];
+};
+
+/** Operator only. The Tebex webhook's state in this environment. */
+export type TebexSeatsStatus = {
+  __typename?: 'TebexSeatsStatus';
+  acceptTestPayments: Scalars['Boolean']['output'];
+  /** What is done with a sender address that is not one of Tebex: off, log or enforce. */
+  addressCheck: Scalars['String']['output'];
+  allowedAddresses: Array<Scalars['String']['output']>;
+  /** Whether a webhook secret is configured. Without one every delivery is refused. */
+  configured: Scalars['Boolean']['output'];
+  eventsLast24Hours: Scalars['Int']['output'];
+  failedLast7Days: Scalars['Int']['output'];
+  lastEventAt: Maybe<Scalars['DateTime']['output']>;
+  packages: Array<TebexSeatPackage>;
+  webhookEnabled: Scalars['Boolean']['output'];
+};
+
+/** One stored Tebex webhook event. Nothing about the buyer is kept. */
+export type TebexWebhookEvent = {
+  __typename?: 'TebexWebhookEvent';
+  appId: Maybe<Scalars['BigInt']['output']>;
+  eventAt: Maybe<Scalars['DateTime']['output']>;
+  eventId: Scalars['String']['output'];
+  eventType: Scalars['String']['output'];
+  /** received (being applied), then applied, ignored or failed, with the reason. */
+  outcome: Scalars['String']['output'];
+  planId: Maybe<Scalars['BigInt']['output']>;
+  receivedAt: Scalars['DateTime']['output'];
+  recurringReference: Maybe<Scalars['String']['output']>;
+  transactionId: Maybe<Scalars['String']['output']>;
 };
 
 export type TeleportRequestInput = {
@@ -12161,6 +12620,8 @@ export type UpdateActorStateInput = {
 
 /** Input payload for updating an app. All fields are optional; only fields that are provided are changed. */
 export type UpdateAppInput = {
+  /** Tell the fleet session that carries a player when that player's app state is written (true), or do not (false, the default). With it on, every write of a carried player's app state (updateUserAppState, deleteUserAppState, a hub's players.set_state) sends that session a player-changed notice with what 8, at most one a second for a player. A notice does not say who wrote, so a game server that saves the state of the players it carries is told of its own saves: turn it on when something other than that server writes a player's state, and expect a notice for each of the server's own writes too. playerChanges answers appStateChangedAt whatever this says, and changes to teams, channels, contacts, blocks and communication settings notify whatever this says. Takes effect within about 30 seconds. Omit, or send null, to leave unchanged. */
+  appStateNotices?: InputMaybe<Scalars['Boolean']['input']>;
   /** Grid permission keys a player's claim grants its owner on the claimed grid (at most 8; active grid keys; never a player-code key). An empty list grants none. Applies to claims made from now on. Omit to leave unchanged. */
   claimOwnerKeys?: InputMaybe<Array<Scalars['String']['input']>>;
   /** New short description. Omit to leave unchanged. */

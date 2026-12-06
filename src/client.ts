@@ -24,6 +24,7 @@ import {
   type CrowdyGraphQLErrorPayload,
 } from './errors.js';
 import { moveFromErrors, type DatacenterMove } from './datacenter-redirect.js';
+import { bearerHeader, causeWithout, wasNotSent } from './credential-text.js';
 import { gotNoAnswer } from './dropped-read.js';
 import { whyNotFollow } from './estate.js';
 import { NO_REDIRECT, REDIRECT_NOT_FOLLOWED, answeredWithRedirect } from './no-redirect.js';
@@ -432,8 +433,9 @@ export class GraphQLClient {
   /** Count a failed request toward the unreachable handler, or start the count again. */
   private async noteFailure(sentTo: string, error: unknown, caller: AbortSignal | undefined): Promise<void> {
     // The caller's own abort says nothing of the endpoint, and neither does a request to
-    // an endpoint the client has since left.
-    if (caller?.aborted || sentTo !== this.graphqlEndpoint) return;
+    // an endpoint the client has since left, or one that was never sent because its token
+    // cannot travel in a header: the count is left as it is.
+    if (caller?.aborted || sentTo !== this.graphqlEndpoint || wasNotSent(error)) return;
     if (!gotNoAnswer(error)) {
       this.unreachableCount = 0;
       return;
@@ -465,6 +467,10 @@ export class GraphQLClient {
     options: GraphQLRequestOptions,
     sentTo: string,
   ): Promise<T> {
+    const token = options.bearer ?? this.session.getToken();
+    // Before a timer or a listener exists: a token that cannot travel in a header is refused
+    // here, in words that never hold it. The HTTP client would name the whole header.
+    const authorization = token ? bearerHeader(token) : null;
     const controller = new AbortController();
     let timedOut = false;
     const timeoutId = setTimeout(() => {
@@ -476,7 +482,6 @@ export class GraphQLClient {
     const followCaller = () => controller.abort(caller?.reason);
     if (caller?.aborted) followCaller();
     else caller?.addEventListener('abort', followCaller, { once: true });
-    const token = options.bearer ?? this.session.getToken();
     const signal = controller.signal;
     const lbCookie = this.lbCookieStore?.headerValue();
 
@@ -486,7 +491,7 @@ export class GraphQLClient {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(authorization ? { Authorization: authorization } : {}),
           ...(lbCookie ? { Cookie: lbCookie } : {}),
         },
         body: JSON.stringify(requestBody),
@@ -541,11 +546,14 @@ export class GraphQLClient {
       if (error instanceof CrowdyError) {
         throw error;
       }
+      // What an HTTP client says of a request it could not make can quote the request's
+      // headers: the token is taken out of the cause before anything keeps or logs it.
+      const cause = causeWithout(error, token);
       if (error instanceof Error) {
-        throw new CrowdyNetworkError(error);
+        throw new CrowdyNetworkError(cause);
       }
-      this.logger.error?.('GraphQL request failed', error);
-      throw new CrowdyNetworkError(error);
+      this.logger.error?.('GraphQL request failed', cause);
+      throw new CrowdyNetworkError(cause);
     } finally {
       caller?.removeEventListener('abort', followCaller);
     }
