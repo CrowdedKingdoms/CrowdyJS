@@ -429,6 +429,8 @@ export interface SequenceWait {
 export class RealtimeClient {
   /** Mutable: re-discovery replaces it in place. */
   private wsUrl: string;
+  /** The address graphql-ws was last handed to dial; what an opened socket is compared with. */
+  private dialedWsUrl: string | null = null;
   private readonly logger: CrowdyLogger;
   private readonly retryAttempts: number;
   private readonly rediscover?: (
@@ -1041,7 +1043,13 @@ export class RealtimeClient {
       // A function, not a string: graphql-ws calls it on every connect, so a
       // re-discovered address is picked up by the reconnect already in
       // flight rather than needing the client to be torn down and rebuilt.
-      url: () => this.wsUrl,
+      url: () => {
+        // What the socket is asked to open, kept for the check when it opens: the client's
+        // address can move in between (a re-discovery, a server's word), and a socket that
+        // opened exactly where it was sent must not be judged by where the client is now.
+        this.dialedWsUrl = this.wsUrl;
+        return this.dialedWsUrl;
+      },
       lazy: true,
       retryAttempts: this.retryAttempts,
       ...(webSocketImpl ? { webSocketImpl } : {}),
@@ -1075,7 +1083,7 @@ export class RealtimeClient {
           // Before graphql-ws sends `connection_init`, which carries the Bearer token: a
           // socket that opened somewhere else than it was asked to is closed, and nothing
           // is sent on it (no-redirect.ts). 4499 is a close graphql-ws connects again after.
-          if (!socketWentElsewhere(socket, this.wsUrl)) return;
+          if (!socketWentElsewhere(socket, this.dialedWsUrl ?? this.wsUrl)) return;
           try {
             (socket as { close?: (code?: number, reason?: string) => void }).close?.(4499, 'redirect not followed');
           } catch {
