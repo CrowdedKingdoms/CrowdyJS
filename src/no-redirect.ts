@@ -47,6 +47,12 @@ export const SOCKET_WENT_ELSEWHERE =
  * (the Bearer token of a subscription, a hub call's payload, a player's pass) only after
  * this check. The query is not compared: it holds the connect token. A socket that reports
  * no `url`, or one that does not parse, is not judged.
+ *
+ * An address given as `http:` or `https:` is one a WebSocket opens as `ws:` or `wss:`: a
+ * browser's socket, Node's built-in one and the `ws` package all rewrite the scheme that
+ * way and report the rewritten address, with no redirect. So each scheme is compared as
+ * its WebSocket form. `wss:` and `ws:` stay different: a socket that went from one to the
+ * other went elsewhere.
  */
 export function socketWentElsewhere(socket: unknown, asked: string): boolean {
   const now = (socket as { url?: unknown } | null)?.url;
@@ -59,5 +65,12 @@ export function socketWentElsewhere(socket: unknown, asked: string): boolean {
   } catch {
     return false;
   }
-  return a.protocol !== b.protocol || a.host !== b.host || a.pathname !== b.pathname;
+  return socketScheme(a.protocol) !== socketScheme(b.protocol) || a.host !== b.host || a.pathname !== b.pathname;
+}
+
+/** The scheme a WebSocket opens an address of this scheme with. */
+function socketScheme(protocol: string): string {
+  if (protocol === 'http:') return 'ws:';
+  if (protocol === 'https:') return 'wss:';
+  return protocol;
 }
