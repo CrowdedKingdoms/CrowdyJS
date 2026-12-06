@@ -4,7 +4,7 @@ CrowdyJS is the browser-first TypeScript SDK for **Crowded Kingdoms**. It wraps
 **one GraphQL API** (management and game surfaces) and the UDP replication
 service (via that API's GraphQL UDP proxy).
 
-**Current package:** `package.json` is **18.44.1** (18.0.0 was published only as
+**Current package:** `package.json` is **18.45.0** (18.0.0 was published only as
 `18.0.0-dev.1`; 18.0.1 is the first 18.x meant to leave dev). Whether that is *published* is
 not answerable from this page, and the paragraph this replaces proved it: it read
 "nothing is published at that number yet" for a day after 15.1.0 shipped.
@@ -29,6 +29,41 @@ directly. So, before adding a wrapper:
 - 18.0.1 removed the last ones (MIGRATION.md lists them). A published release tag is never
   moved: a change after `dev/vX.Y.Z` shipped is a new version (operator, 2026-09-28). The per-release default origin
   (`src/default-origin.ts`) is unaffected: the operator chose to keep it.
+
+**18.45.0: the sign-in line (2026-12-06, branch `feat/sign-in-line`, stacked on 18.44.1).**
+A managed player's sign-in that the platform cannot take yet is refused `PLATFORM_BUSY` with
+`extensions.queue { ticket, place, estimatedWaitMs }` (Application API v2.99.0). Four additions,
+no existing call changed:
+
+- **`signInQueueOf(error)`** (`src/errors.ts`) is the one reader of that refusal. `line` is
+  `extensions.queue.line` when the API sends it (`TIER`, `ORGANIZATION`, `MOJANG`; the type is
+  open, so a line this release does not know is returned as sent), `MOJANG` when an API that
+  does not send it says `extensions.reason: "mojang"`, and `null` otherwise. `platformBusyOf`
+  is unchanged and answers for every `PLATFORM_BUSY`.
+- **`queueTicket`** on `portal.exchangeManagedPlayerAssertion` and
+  `portal.signInWithMinecraft` is put in the request **only when the caller gave a non-empty
+  one**. That is what keeps the floor: a call without a ticket sends what 18.44.1 sent, and an
+  API before v2.99.0, which refuses the field, never hands a ticket out. Do not send an empty
+  or absent `queueTicket` field.
+- **`portal.signInQueue(tickets)`** (`SIGN_IN_QUEUE_MAX_TICKETS`, 1,000, refused before a
+  request with the count and no ticket in the message; an empty list sends nothing). **It does
+  not select `line`:** `SignInQueuePlace.line` is not in the schema every tier serves, and a
+  document that selects it is refused there. Add it with a timed fallback (as
+  `voxels.listByDistance` has for `completeThrough`) once the API that answers it is on every
+  tier, or in the release whose floor is that API.
+- **`waitInSignInLine(signIn, options)`** (`src/sign-in-line.ts`) is the loop: try, `onPlace`,
+  wait `retryWaitMs(retryAfterMs)` (one second when a busy answer named none), try again with
+  the newest ticket. Rules a change must keep: it never tries sooner than the API asked; it
+  waits on `PLATFORM_BUSY` alone and throws every other error as it is (`RATE_LIMITED` is what
+  the API answers where waiting cannot help); it stops with the last refusal when the next
+  wait would pass `maxWaitMs`; `newChallenge` is `true` unless the last refusal said `false`.
+  The clock and the wait are options (`now`, `sleep`) so the tests run without real time.
+- **The org-token mint is still not wrapped** (the rule above, since 18.17.0). A server reads
+  its own request's error with `signInQueueOf` and polls `portal.signInQueue`.
+- The line is switched on or off for a whole environment and is off in production as this is
+  written: nothing here may assume a place arrives.
+- CrowdyCPP and CrowdyPy follow this design with their own spellings.
+- Tests: `test/unit/sign-in-line.test.mjs`.
 
 **18.44.1: the schema test and production serve, a dependency, and credentials kept out of
 text (2026-12-06, branch `release/18.44.1`).** A patch release with no new call. Three parts:

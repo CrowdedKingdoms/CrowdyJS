@@ -120,6 +120,37 @@ super-admin's session). There is no SDK replacement.
 `dev`'s SDL after #417 merged (`npm run schema:sync:paths -- --schema <that schema.gql>`, then
 `npm run codegen`).
 
+## 18.45.0: the sign-in line
+
+18.45.0 adds calls and changes none. A program that works with 18.44.1 works with 18.45.0
+without a change, against the same Application API.
+
+When more players sign in than the platform can take at that moment, a managed player's
+sign-in is refused `PLATFORM_BUSY` with a place in a line, an estimated wait, and a ticket
+(Application API v2.99.0). A program that does nothing about it still works: it is told
+`PLATFORM_BUSY`, as before, and a try without a ticket keeps its place. What 18.45.0 adds
+lets a game show the wait:
+
+| New | What it does |
+| --- | --- |
+| `signInQueueOf(error)` | Reads a refused sign-in's `ticket`, `place`, `estimatedWaitMs`, `line`, `retryAfterMs` and `newChallenge`; `null` for any other error. `platformBusyOf` is unchanged |
+| `queueTicket` on `portal.exchangeManagedPlayerAssertion` and `portal.signInWithMinecraft` | Sends the ticket with the next try. Sent only when you give one |
+| `portal.signInQueue(tickets)` | Up to 1,000 tickets' places in one call, for a server that holds many waiting players |
+| `waitInSignInLine(signIn, options)` | Tries, reports the place (`onPlace`), waits the time the platform asked, and tries again with the ticket |
+
+**What needs which Application API.** A sign-in that is given no `queueTicket` sends exactly
+what 18.44.1 sent. `portal.signInQueue`, and a sign-in that sends a ticket, need v2.99.0;
+only v2.99.0 or later hands a ticket out, so a ticket never reaches an older API.
+
+**`line` is read when the Application API sends it.** `signInQueueOf(error).line` is `null`
+against an API that does not name the line, except for a sign-in held by the check of a
+Minecraft account, which reads `MOJANG`. `portal.signInQueue` does not answer a line in this
+release.
+
+**The line is switched on or off for a whole environment.** While it is off, no place
+arrives: `signInQueueOf` answers `null`, `waitInSignInLine` waits on a busy answer as the
+platform asks, and `signInQueue` answers every ticket `ready`.
+
 ## 18.44.1: the schema of Application API v2.100.0, a dependency update, and credentials kept out of errors
 
 18.44.1 adds no call and changes no call's arguments or answer. A program that works with
