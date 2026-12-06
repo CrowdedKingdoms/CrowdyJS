@@ -7,7 +7,14 @@ import {
   type GridProgramRequest,
 } from './protocol.js';
 import type { GridScope } from '../grid-scope.js';
-import { NO_REDIRECT, REDIRECT_NOT_FOLLOWED, answeredWithRedirect } from '../no-redirect.js';
+import { bearerHeader, wasNotSent, withoutSecret } from '../credential-text.js';
+import {
+  NO_REDIRECT,
+  REDIRECT_NOT_FOLLOWED,
+  SOCKET_WENT_ELSEWHERE,
+  answeredWithRedirect,
+  socketWentElsewhere,
+} from '../no-redirect.js';
 
 /** A grid token as the host holds it. */
 export interface HeldGridToken {
@@ -45,6 +52,10 @@ export interface GridProgramHostOptions {
 }
 
 const REFRESH_MARGIN_MS = 60_000;
+
+/** What a program is told when the host could not send its request with the grid token. */
+const GRID_TOKEN_NOT_SENT =
+  'the host could not send the request: its grid token cannot travel in an HTTP header';
 
 /**
  * The page side of a grid program. It relays the program's CrowdyJS traffic
@@ -156,15 +167,22 @@ export class GridProgramHost {
       return fail(`refused: ${(error as Error).message}`);
     }
     this.inFlight += 1;
+    // The grid token of this request, for the catch below: the program is never given it,
+    // so nothing that could quote it is relayed.
+    let gridToken: string | null = null;
     try {
       const held = await this.token();
+      gridToken = held.token;
+      // Refused here when the token cannot travel in a header: the HTTP client would name
+      // the whole header in its error, and that error's text goes to the program.
+      const authorization = bearerHeader(held.token);
       const response = await (this.options.fetchImpl ?? fetch)(
         this.options.graphqlUrl,
         {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            authorization: `Bearer ${held.token}`,
+            authorization,
           },
           body: JSON.stringify({
             query: body.query,
@@ -188,7 +206,15 @@ export class GridProgramHost {
         body: await response.text(),
       });
     } catch (error) {
-      this.reply({ t: 'http-error', id: msg.id, message: (error as Error).message });
+      // A fixed text for a token that could not be sent (the error's own describes the
+      // token), and any other failure's words without the token: what an HTTP client says
+      // of a request it could not make can quote the request's headers.
+      const said = error instanceof Error ? error.message : String(error);
+      this.reply({
+        t: 'http-error',
+        id: msg.id,
+        message: wasNotSent(error) ? GRID_TOKEN_NOT_SENT : withoutSecret(said, gridToken),
+      });
     } finally {
       this.inFlight -= 1;
     }
@@ -208,8 +234,24 @@ export class GridProgramHost {
     const Impl = this.options.WebSocketImpl ?? WebSocket;
     const socket = new Impl(this.options.graphqlWsUrl, GRID_PROGRAM_WS_PROTOCOL);
     this.sockets.set(msg.sid, socket);
-    socket.onopen = () =>
+    socket.onopen = () => {
+      // Before anything is relayed: the program's `connection_init` is answered with the
+      // grid token, which goes only to the address the host was given (no-redirect.ts).
+      if (socketWentElsewhere(socket, this.options.graphqlWsUrl)) {
+        socket.onclose = null;
+        socket.onmessage = null;
+        this.sockets.delete(msg.sid);
+        try {
+          socket.close();
+        } catch {
+          /* already closed */
+        }
+        this.refuse(SOCKET_WENT_ELSEWHERE);
+        this.reply({ t: 'ws-closed', sid: msg.sid, code: 4400, reason: 'refused' });
+        return;
+      }
       this.reply({ t: 'ws-opened', sid: msg.sid, protocol: socket.protocol });
+    };
     socket.onmessage = (event) =>
       this.reply({ t: 'ws-message', sid: msg.sid, data: String(event.data) });
     socket.onerror = () =>
