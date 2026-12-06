@@ -780,7 +780,11 @@ test('an address given as http or https is the same address as ws or wss, and no
   const gw = await closingGateway();
   t.after(() => gw.wss.close());
   const httpUrl = gw.url.replace(/^ws:/, 'http:');
-  for (const [name, Impl] of [['the ws package', WebSocket], ['the built-in socket', globalThis.WebSocket]]) {
+  // Node has a socket of its own from 22 on; on Node 20 there is only the package's to run.
+  const classes = [['the ws package', WebSocket]];
+  if (typeof globalThis.WebSocket === 'function') classes.push(['the built-in socket', globalThis.WebSocket]);
+  else t.diagnostic('this runtime has no built-in WebSocket: only the ws package was run');
+  for (const [name, Impl] of classes) {
     const before = gw.sockets.length;
     const connection = await ExecConnection.open(httpUrl, CONNECT_TOKEN, { WebSocket: Impl, callTimeoutMs: 1_000 });
     await until(`${name} to connect`, () => gw.sockets.length === before + 1);
