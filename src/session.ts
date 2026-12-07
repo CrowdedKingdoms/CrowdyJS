@@ -72,9 +72,17 @@ export class BrowserLocalStorageTokenStore implements TokenStore {
  * a {@link TokenStore}. Setting the token fans out to every {@link onChange}
  * listener, which is how the HTTP client and the WebSocket stay in lock-step
  * (their auth can never drift).
+ *
+ * **Logging a client never shows the token.** Every sub-client reaches this store, so a
+ * `console.log(client)` or a `JSON.stringify(client)` used to print the Bearer token it
+ * held: a player's, a person's session, or on a game server the organization's org token.
+ * The token is held in a private field that neither reads, and {@link toJSON} and Node's
+ * inspect show only whether one is held. {@link getToken} is the one way to read it.
  */
 export class SessionStore {
-  private token: string | null = null;
+  // A `#private` field, not a TypeScript `private` one: it is not a property, so no
+  // serializer, inspector or `Object.keys` reaches it.
+  #token: string | null = null;
   private readonly listeners = new Set<SessionListener>();
 
   /** @param tokenStore - Optional persistence; when omitted the token is memory-only. */
@@ -94,7 +102,21 @@ export class SessionStore {
 
   /** The current in-memory token, or `null` if there's no active session. */
   getToken(): string | null {
-    return this.token;
+    return this.#token;
+  }
+
+  /**
+   * What a log line or `JSON.stringify` shows of a session: whether it holds a token, and
+   * never the token, the listeners, or the caller's {@link TokenStore} (which may hold the
+   * token as a field of its own).
+   */
+  toJSON(): { hasToken: boolean } {
+    return { hasToken: this.#token !== null };
+  }
+
+  /** @internal Node's `console.log` and `util.inspect` show {@link toJSON}, never the token. */
+  [Symbol.for('nodejs.util.inspect.custom')](): string {
+    return `SessionStore ${JSON.stringify(this.toJSON())}`;
   }
 
   /**
@@ -106,8 +128,8 @@ export class SessionStore {
    * @param options - `persist: false` updates memory + listeners only.
    */
   setToken(token: string | null, options: { persist?: boolean } = {}): void {
-    if (token === this.token) return;
-    this.token = token;
+    if (token === this.#token) return;
+    this.#token = token;
 
     if (options.persist !== false) {
       if (token) {
@@ -135,7 +157,7 @@ export class SessionStore {
    */
   onChange(listener: SessionListener): () => void {
     this.listeners.add(listener);
-    listener(this.token);
+    listener(this.#token);
     return () => {
       this.listeners.delete(listener);
     };
