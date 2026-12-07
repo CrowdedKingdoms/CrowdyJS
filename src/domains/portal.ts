@@ -44,7 +44,13 @@ import type { GraphQLClient } from '../client.js';
 import type { SessionStore } from '../session.js';
 import { generatePkcePair, generateState } from '../pkce.js';
 import type { EmbeddedHost } from './embedded-host.js';
-import type { AppPauseReason } from '../errors.js';
+import {
+  CrowdyGraphQLError,
+  CrowdyHttpError,
+  CrowdyProtocolError,
+  isQueueTicket,
+  type AppPauseReason,
+} from '../errors.js';
 import { gotNoAnswer } from '../dropped-read.js';
 
 /**
@@ -248,6 +254,37 @@ export interface SignInQueuePlace {
   expired: boolean;
 }
 
+/** One entry of `signInQueue`'s answer as a place, or `null` when it is not one. */
+function signInQueuePlaceOf(entry: unknown): SignInQueuePlace | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const { place, estimatedWaitMs, ready, expired } = entry as Record<string, unknown>;
+  const count = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  if (!count(place) || !count(estimatedWaitMs)) return null;
+  if (typeof ready !== 'boolean' || typeof expired !== 'boolean') return null;
+  return { place, estimatedWaitMs, ready, expired };
+}
+
+/**
+ * Whether a refusal is an Application API saying it has no `queueTicket` field (one before
+ * v2.99.0): HTTP 400 or `BAD_USER_INPUT`, naming the field as not defined. Only the two
+ * sign-ins ask, and only for a request that carried a ticket.
+ */
+function queueTicketFieldRefused(error: unknown): boolean {
+  const unknownField = (text: unknown): boolean =>
+    typeof text === 'string' && /queueTicket\\?" is not defined by type/.test(text);
+  if (error instanceof CrowdyHttpError) return error.status === 400 && unknownField(error.body);
+  if (error instanceof CrowdyGraphQLError) {
+    return error.graphqlErrors.some(
+      (entry) =>
+        (entry?.extensions?.code === 'BAD_USER_INPUT' ||
+          entry?.extensions?.code === 'GRAPHQL_VALIDATION_FAILED') &&
+        unknownField(entry.message),
+    );
+  }
+  return false;
+}
+
 const SignInQueueDocument = parse(
   `query SignInQueue($tickets: [String!]!) { signInQueue(tickets: $tickets) { place estimatedWaitMs ready expired } }`,
 ) as TypedDocumentNode<{ signInQueue: SignInQueuePlace[] }, { tickets: string[] }>;
@@ -283,9 +320,12 @@ export interface MinecraftSignInParams {
   /**
    * The ticket a refused try of this sign-in was handed (`signInQueueOf(error).ticket`;
    * 18.45.0, Application API v2.99.0). Leave it out on the first try. It is sent only when
-   * you give one, so a sign-in without it asks what 18.44.1 asked.
+   * you give one, so a sign-in without it asks what 18.44.1 asked. A value that is no
+   * ticket (not a string of 1 to 512 characters) is left out.
    */
   queueTicket?: string;
+  /** Ends the request: `waitInSignInLine` hands each try one (18.45.0). It is not sent. */
+  signal?: AbortSignal;
   /**
    * Every document `auth.playerLegalDocuments()` and `auth.appRequiredDocuments(appId)` name,
    * at those versions, which the player accepted in game (recorded with method `IN_GAME`).
@@ -802,18 +842,27 @@ export class PortalAPI {
     /**
      * The ticket a refused try of this sign-in was handed (`signInQueueOf(error).ticket`;
      * 18.45.0, Application API v2.99.0). Leave it out on the first try. It is sent only
-     * when you give one, so a sign-in without it asks what 18.44.1 asked.
+     * when you give one, so a sign-in without it asks what 18.44.1 asked. A value that is
+     * no ticket (not a string of 1 to 512 characters) is left out.
      */
     queueTicket?: string;
+    /** Ends the request: `waitInSignInLine` hands each try one (18.45.0). */
+    signal?: AbortSignal;
   }): Promise<AppTokenResponse> {
-    const data = await this.api.request(ExchangeManagedPlayerAssertionDocument, {
-      input: {
-        appId: params.appId,
-        assertion: params.assertion,
-        // Only with a ticket: an Application API before v2.99.0 refuses the field.
-        ...(params.queueTicket ? { queueTicket: params.queueTicket } : {}),
-      },
-    });
+    const data = await this.withTicket(params.queueTicket, (queueTicket) =>
+      this.api.request(
+        ExchangeManagedPlayerAssertionDocument,
+        {
+          input: {
+            appId: params.appId,
+            assertion: params.assertion,
+            // Only with a ticket: an Application API before v2.99.0 refuses the field.
+            ...(queueTicket ? { queueTicket } : {}),
+          },
+        },
+        params.signal ? { signal: params.signal } : {},
+      ),
+    );
     this.store(data.exchangeManagedPlayerAssertion, false);
     return data.exchangeManagedPlayerAssertion;
   }
@@ -850,23 +899,29 @@ export class PortalAPI {
    * one (`legalAcceptanceRequiredOf` lists them), and `ORG_LEGAL_ACCEPTANCE_REQUIRED`.
    */
   async signInWithMinecraft(params: MinecraftSignInParams): Promise<AppTokenResponse> {
-    const input: MinecraftSignInParams = {
-      appId: params.appId,
-      username: params.username,
-      serverId: params.serverId,
-      birthDate: params.birthDate,
-      country: params.country,
-      acceptedDocuments: params.acceptedDocuments.map((doc) => ({
-        documentId: doc.documentId,
-        version: doc.version,
-      })),
-      ...(params.parentalConfirmation !== undefined
-        ? { parentalConfirmation: params.parentalConfirmation }
-        : {}),
-      // Only with a ticket: an Application API before v2.99.0 refuses the field.
-      ...(params.queueTicket ? { queueTicket: params.queueTicket } : {}),
-    };
-    const data = await this.api.request(SignInWithMinecraftDocument, { input });
+    const data = await this.withTicket(params.queueTicket, (queueTicket) => {
+      const input: Omit<MinecraftSignInParams, 'signal'> = {
+        appId: params.appId,
+        username: params.username,
+        serverId: params.serverId,
+        birthDate: params.birthDate,
+        country: params.country,
+        acceptedDocuments: params.acceptedDocuments.map((doc) => ({
+          documentId: doc.documentId,
+          version: doc.version,
+        })),
+        ...(params.parentalConfirmation !== undefined
+          ? { parentalConfirmation: params.parentalConfirmation }
+          : {}),
+        // Only with a ticket: an Application API before v2.99.0 refuses the field.
+        ...(queueTicket ? { queueTicket } : {}),
+      };
+      return this.api.request(
+        SignInWithMinecraftDocument,
+        { input },
+        params.signal ? { signal: params.signal } : {},
+      );
+    });
     this.store(data.signInWithMinecraft, false);
     return data.signInWithMinecraft;
   }
@@ -879,9 +934,17 @@ export class PortalAPI {
    * reads all their places with one call a second, shows each player theirs, and sends the
    * sign-in only for those that are `ready`.
    *
-   * The answer is in the order of `tickets`. **`ready`: try the sign-in now, with the
-   * ticket. `expired`: try it without the ticket.** A string that is no ticket answers as
-   * an expired one. While the line is switched off, every ticket answers `ready`.
+   * The answer is in the order of `tickets`, one place for each. **`ready`: try the sign-in
+   * now, with the ticket. `expired`: try it without the ticket.** An entry that cannot be a
+   * ticket (not a string, empty, or longer than 512 characters) is answered as an expired
+   * one without being sent, and the rest are sent in their order; a string the platform
+   * does not know answers as an expired one too. While the line is switched off, every
+   * ticket answers `ready`.
+   *
+   * The list is read once, when the call is made, so changing it while the call is away
+   * changes nothing. The answer is checked: a list of another length, or an entry that is
+   * not a place, is refused whole with a `CrowdyProtocolError`, because a caller pairs
+   * places with players by position.
    *
    * It needs no credential: a ticket says nothing about who it is for. An address that
    * reads far more than once a second is refused `RATE_LIMITED` with
@@ -891,6 +954,8 @@ export class PortalAPI {
    *   and sends nothing.
    * @throws RangeError for more than {@link SIGN_IN_QUEUE_MAX_TICKETS} tickets, before any
    *   request. The message names the count and no ticket.
+   * @throws CrowdyProtocolError for an answer that is not one place for each ticket sent.
+   *   The message names a position and a length, never a ticket.
    */
   async signInQueue(tickets: readonly string[]): Promise<SignInQueuePlace[]> {
     if (tickets.length > SIGN_IN_QUEUE_MAX_TICKETS) {
@@ -898,9 +963,71 @@ export class PortalAPI {
         `signInQueue reads at most ${SIGN_IN_QUEUE_MAX_TICKETS} tickets a call, and ${tickets.length} were given: ask in several calls`,
       );
     }
-    if (tickets.length === 0) return [];
-    const data = await this.api.request(SignInQueueDocument, { tickets: [...tickets] });
-    return data.signInQueue;
+    // The list is read once, here: what is sent and what the answers are paired with is
+    // this copy, whatever the caller does with its own list while the request is away.
+    const asked = [...tickets] as unknown[];
+    // An entry that is no ticket is answered here as an expired one, and is not sent: one
+    // of them would have the Application API refuse the whole list.
+    const sent: string[] = [];
+    const sentAt: number[] = [];
+    asked.forEach((ticket, index) => {
+      if (isQueueTicket(ticket)) {
+        sent.push(ticket);
+        sentAt.push(index);
+      }
+    });
+    const places: SignInQueuePlace[] = asked.map(() => ({
+      place: 0,
+      estimatedWaitMs: 0,
+      ready: false,
+      expired: true,
+    }));
+    if (sent.length === 0) return places;
+    const data = await this.api.request(SignInQueueDocument, { tickets: sent });
+    const answered: unknown = data?.signInQueue;
+    // The caller pairs answers with players by position, so a list of another length, or
+    // an entry that is not a place, is refused whole.
+    if (!Array.isArray(answered) || answered.length !== sent.length) {
+      throw new CrowdyProtocolError({
+        message: `signInQueue was asked about ${sent.length} tickets and was answered ${
+          Array.isArray(answered) ? `${answered.length} places` : 'no list'
+        }: no place is used`,
+      });
+    }
+    answered.forEach((entry: unknown, position) => {
+      const place = signInQueuePlaceOf(entry);
+      if (!place) {
+        throw new CrowdyProtocolError({
+          message: `signInQueue's answer ${position} of ${sent.length} (the ticket at index ${sentAt[position]}, ${sent[position].length} characters) is not a place: no place is used`,
+        });
+      }
+      places[sentAt[position]] = place;
+    });
+    return places;
+  }
+
+  /**
+   * One sign-in, sent with its ticket when it has one. An Application API before v2.99.0
+   * has no `queueTicket` field and refuses the request at validation, in a text that
+   * repeats the request's input, the assertion or the joined server id included. That
+   * refusal is dropped, never thrown or logged, and the sign-in is sent once more without
+   * the ticket: it is then the request 18.44.1 sent.
+   */
+  private async withTicket<T>(
+    given: unknown,
+    send: (queueTicket: string | undefined) => Promise<T>,
+  ): Promise<T> {
+    const queueTicket = isQueueTicket(given) ? given : undefined;
+    if (queueTicket === undefined) return send(undefined);
+    let refusedTheField = false;
+    try {
+      return await send(queueTicket);
+    } catch (error) {
+      // Decided here, and the error is let go of here: nothing holds its text afterwards.
+      refusedTheField = queueTicketFieldRefused(error);
+      if (!refusedTheField) throw error;
+    }
+    return send(undefined);
   }
 
   // ----- Consent + connected apps ------------------------------------------

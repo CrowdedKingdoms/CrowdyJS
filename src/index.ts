@@ -272,6 +272,7 @@ export {
   fleetSessionNotFoundOf,
   platformBusyOf,
   signInQueueOf,
+  QUEUE_TICKET_MAX_CHARS,
   type SignInLine,
   type SignInQueueRefusal,
   MAX_RETRY_AFTER_WAIT_MS,
@@ -466,6 +467,7 @@ export { generatePkcePair, generateState, type PkcePair } from './pkce.js';
 export {
   waitInSignInLine,
   SIGN_IN_LINE_DEFAULT_WAIT_MS,
+  SIGN_IN_LINE_MIN_WAIT_MS,
   SIGN_IN_LINE_DEFAULT_MAX_WAIT_MS,
   type SignInLineTry,
   type SignInLinePlace,

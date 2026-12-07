@@ -798,7 +798,8 @@ export type SignInLine = 'TIER' | 'ORGANIZATION' | 'MOJANG';
  */
 export interface SignInQueueRefusal {
   /**
-   * The sign-in's ticket: an opaque string of at most 512 characters. Send it as
+   * The sign-in's ticket: an opaque string of 1 to 512 characters. A refusal whose ticket
+   * is anything else reads as one with no place ({@link signInQueueOf} answers `null`). Send it as
    * `queueTicket` with the next try of the SAME sign-in (the same organization, app and
    * player). It is good for that one sign-in, and no longer once its turn has passed. It
    * is no credential and names nobody.
@@ -813,12 +814,15 @@ export interface SignInQueueRefusal {
    * `extensions.queue.line` when the API sends it. An API that does not send it names only
    * the Minecraft account check (`extensions.reason: "mojang"`), which is read as `MOJANG`.
    * A sign-in can wait in more than one line; this is the one that holds it longest. A
-   * value this SDK does not know is returned as the API sent it.
+   * name this SDK does not know is returned as the API sent it when it is a short
+   * upper-case word (letters and `_`, at most 32 characters), and as `null` otherwise.
    */
   line: SignInLine | (string & {}) | null;
   /**
    * When to try again, in milliseconds, as the API sent it: a little before the wait is
-   * over, and at most 30 seconds away. Wait {@link retryWaitMs} of it, never less.
+   * over, from 200 ms to about 33 seconds. Wait {@link retryWaitMs} of it and at least
+   * 200 ms. `retryWaitMs` stops at 30 seconds, so the longest hints are waited up to 3
+   * seconds short; a try that comes back early keeps its place.
    */
   retryAfterMs: number;
   /**
@@ -850,6 +854,22 @@ export interface SignInQueueRefusal {
  *   queueTicket = waiting.ticket; // and try again after retryWaitMs(waiting.retryAfterMs)
  * }
  */
+/** The longest a sign-in ticket is: what the Application API takes as `queueTicket`. */
+export const QUEUE_TICKET_MAX_CHARS = 512;
+
+/**
+ * @internal Whether a value can be sent as a sign-in ticket: a string of 1 to
+ * {@link QUEUE_TICKET_MAX_CHARS} characters. The one check: the refusal's reader, the two
+ * sign-ins and `portal.signInQueue` all ask it, so none of them sends what the Application
+ * API would refuse at validation. It reads nothing inside the string.
+ */
+export function isQueueTicket(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 1 && value.length <= QUEUE_TICKET_MAX_CHARS;
+}
+
+/** What a line's name looks like: a short upper-case word. Anything else is not shown. */
+const SIGN_IN_LINE_NAME = /^[A-Z][A-Z_]{0,31}$/;
+
 export function signInQueueOf(value: unknown): SignInQueueRefusal | null {
   const entry = errorWithCode(value, PLATFORM_BUSY_CODE);
   const queue = entry?.extensions?.queue as
@@ -857,12 +877,15 @@ export function signInQueueOf(value: unknown): SignInQueueRefusal | null {
     | null
     | undefined;
   if (!entry || !queue || typeof queue !== 'object') return null;
-  if (typeof queue.ticket !== 'string' || queue.ticket.length === 0) return null;
+  // A ticket the API would refuse as `queueTicket` is no ticket: the caller waits without
+  // one, and the platform keeps the place of a sign-in that brings none.
+  if (!isQueueTicket(queue.ticket)) return null;
   const count = (value: unknown): number =>
     typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
   const newChallenge = entry.extensions?.newChallenge;
+  // A line is a name a game may show, so only a short upper-case word is passed on.
   const line =
-    typeof queue.line === 'string' && queue.line.length > 0
+    typeof queue.line === 'string' && SIGN_IN_LINE_NAME.test(queue.line)
       ? queue.line
       : entry.extensions?.reason === 'mojang'
         ? 'MOJANG'
