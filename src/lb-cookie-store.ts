@@ -1,3 +1,4 @@
+import { bearerHeader, causeWithout } from './credential-text.js';
 import { CrowdyNetworkError, CrowdyTimeoutError } from './errors.js';
 
 /**
@@ -67,6 +68,8 @@ export class LbCookieStore {
     signal?: AbortSignal;
   }): Promise<void> {
     if (this.value) return;
+    // Refused before a timer exists when the token cannot travel in a header.
+    const authorization = args.token ? bearerHeader(args.token) : null;
     const httpEndpoint = toHttpGraphqlEndpoint(args.endpoint);
     const controller = new AbortController();
     const timeoutMs = args.timeoutMs ?? 10_000;
@@ -77,10 +80,12 @@ export class LbCookieStore {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(args.token ? { Authorization: `Bearer ${args.token}` } : {}),
+          ...(authorization ? { Authorization: authorization } : {}),
         },
         body: JSON.stringify({ query: '{ __typename }' }),
         credentials: 'include',
+        // The request carries the Bearer token: it follows no redirect (no-redirect.ts).
+        redirect: 'manual',
         signal,
       });
       this.ingestSetCookie(response.headers);
@@ -89,7 +94,7 @@ export class LbCookieStore {
       if (isAbortError(error) || signal.aborted) {
         throw new CrowdyTimeoutError(timeoutMs);
       }
-      throw new CrowdyNetworkError(error);
+      throw new CrowdyNetworkError(causeWithout(error, args.token));
     } finally {
       clearTimeout(timeoutId);
     }

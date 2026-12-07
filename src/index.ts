@@ -47,7 +47,7 @@
  */
 
 /** The published package version. Mirrors `package.json`. */
-export const VERSION = '18.43.0';
+export const VERSION = '18.44.1';
 
 export { LbCookieStore } from './lb-cookie-store.js';
 export {
@@ -150,8 +150,12 @@ export {
   FLEET_CARRY_PAYLOAD_BYTES,
   FLEET_CARRY_RESULT_BYTES,
   FLEET_RELEASED_BYTES,
+  FLEET_PLAYER_CHANGED_BYTES,
+  FLEET_REFUSAL_BYTES,
+  FLEET_NAMED_REFUSAL_BYTES,
   FleetCarryStatus,
   FleetReleaseReason,
+  FleetPlayerChange,
   SessionReleaseReason,
   createFleetSignContext,
   carriedPlayerContext,
@@ -161,12 +165,16 @@ export {
   parseFleetCarryResult,
   parseFleetReleased,
   parseFleetDelivery,
+  parseFleetPlayerChanged,
+  parseFleetRefusal,
   parseFleetDatagram,
   type FleetId,
   type FleetCarryInput,
   type FleetCarryResultFrame,
   type FleetReleasedFrame,
   type FleetDeliveryFrame,
+  type FleetPlayerChangedFrame,
+  type FleetRefusalFrame,
   type FleetInbound,
   type FleetDatagram,
   type FleetParseOptions,
@@ -466,6 +474,11 @@ export {
 export {
   FleetSessionsAPI,
   fleetCurrentServer,
+  PLAYER_CHANGES_MAX_USER_IDS,
+  type PlayerChanges,
+  type PlayerChange,
+  type FleetPlayerRead,
+  type FleetPlayerReadSelection,
   type FleetCurrentServer,
   type FleetSessionAnswer,
   type FleetSessionListing,
@@ -474,14 +487,24 @@ export { AppAccessAPI } from './domains/appAccess.js';
 export { BillingAPI } from './domains/billing.js';
 export { PaymentsAPI } from './domains/payments.js';
 export { QuotasAPI, type ScopedSetQuotaInput } from './domains/quotas.js';
-export { UsageAPI } from './domains/usage.js';
+export {
+  UsageAPI,
+  type OrgTokenOperations,
+  type OrgTokenOperationRow,
+  type OrgTokenOperationsOptions,
+} from './domains/usage.js';
 export { SharedEnvironmentAPI } from './domains/sharedEnvironment.js';
 export { AdminAPI } from './domains/admin.js';
 export { AvatarsAPI } from './domains/avatars.js';
 export { HostAPI } from './domains/host.js';
 export { GameAppsAPI } from './domains/gameApps.js';
 export { ChunksAPI } from './domains/chunks.js';
-export { VoxelsAPI, VOXEL_UPDATES_DELETE_MAX_CALLS, type VoxelUpdatesDeletion } from './domains/voxels.js';
+export {
+  VoxelsAPI,
+  VOXEL_UPDATES_DELETE_MAX_CALLS,
+  type VoxelUpdatesDeletion,
+  type VoxelUpdatesByDistance,
+} from './domains/voxels.js';
 export { ActorsAPI } from './domains/actors.js';
 export { TeleportAPI } from './domains/teleport.js';
 export { InputLogAPI } from './domains/inputLog.js';
@@ -506,6 +529,7 @@ export {
   EXEC_PASS_REQUIRED,
   EXEC_PASS_INVALID,
   EXEC_PASS_MAX_BYTES,
+  EXEC_START_FAILED,
   execStatus,
   execGatewayRefusal,
   execWireIntegers,
@@ -531,6 +555,8 @@ export {
   type ExecLogLine,
   type ExecLogsOptions,
   type ExecInstance,
+  type ExecInstancesFilter,
+  type ExecHeldBack,
   type ExecVersion,
   type ExecManifest,
   type ExecManifestType,

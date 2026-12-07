@@ -9,6 +9,7 @@
  */
 
 import type { GraphQLClient } from '../client.js';
+import { bearerHeader } from '../credential-text.js';
 
 export interface CrowdyStudioProviderConsent {
   appId: string;
@@ -112,7 +113,9 @@ export class CrowdyStudioDshTransport {
     const token = this.options.getToken();
     if (!token) throw new Error('No app token; sign in before opening the agent');
     const response = await fetch(`${this.modelBaseUrl}/models?appId=${encodeURIComponent(appId)}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      headers: { Authorization: bearerHeader(token), Accept: 'application/json' },
+      // The request carries the app token: it follows no redirect (no-redirect.ts).
+      redirect: 'manual',
     });
     if (!response.ok) {
       let message = `HTTP ${response.status}`;

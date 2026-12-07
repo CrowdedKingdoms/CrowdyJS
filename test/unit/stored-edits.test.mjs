@@ -128,7 +128,8 @@ test('the schema makes a removal a dry run by default, and both documents are va
     document.definitions
       .find((d) => d.kind === 'OperationDefinition')
       .selectionSet.selections[0].selectionSet.selections.map((s) => s.name.value);
-  assert.deepEqual(selected(generated.VoxelUpdateCountDocument), ['edits', 'chunks']);
+  // 18.44.0: the count also answers how recent the newest edit is (Application API v2.97.0).
+  assert.deepEqual(selected(generated.VoxelUpdateCountDocument), ['edits', 'chunks', 'newestCreatedAt']);
   assert.deepEqual(selected(generated.DeleteVoxelUpdatesDocument), ['dryRun', 'edits', 'chunks', 'complete']);
   assert.equal(String(schema.getType('VoxelUpdateCount').getFields().edits.type), 'BigInt!');
   assert.equal(String(schema.getType('DeleteVoxelUpdatesResult').getFields().edits.type), 'BigInt!');

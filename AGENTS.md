@@ -4,7 +4,7 @@ CrowdyJS is the browser-first TypeScript SDK for **Crowded Kingdoms**. It wraps
 **one GraphQL API** (management and game surfaces) and the UDP replication
 service (via that API's GraphQL UDP proxy).
 
-**Current package:** `package.json` is **18.43.0** (18.0.0 was published only as
+**Current package:** `package.json` is **18.44.1** (18.0.0 was published only as
 `18.0.0-dev.1`; 18.0.1 is the first 18.x meant to leave dev). Whether that is *published* is
 not answerable from this page, and the paragraph this replaces proved it: it read
 "nothing is published at that number yet" for a day after 15.1.0 shipped.
@@ -30,11 +30,341 @@ directly. So, before adding a wrapper:
   moved: a change after `dev/vX.Y.Z` shipped is a new version (operator, 2026-09-28). The per-release default origin
   (`src/default-origin.ts`) is unaffected: the operator chose to keep it.
 
+**18.44.1: the schema test and production serve, a dependency, and credentials kept out of
+text (2026-12-06, branch `release/18.44.1`).** A patch release with no new call. Three parts:
+
+- **`schema.gql` is the Application API's at v2.100.0** (the API's `test` branch, whose
+  `schema.gql` equals `prod`'s: v2.100.0 with its seat-plan arguments described; this file is
+  those bytes and a final newline), taken as 18.44.0 took v2.97.0's: `npm run schema:sync:paths --
+  --schema <file>`, then `npm run codegen`. Only `schema.gql` and
+  `src/generated/graphql-schema.ts` changed: no operation selects a field v2.97.0 lacks, so
+  the floor is 18.44.0's. **Why a release for it:** a promotion resyncs `schema.gql` from
+  the API on the destination tier, so 18.44.0 would have carried v2.97.0 on `dev` and
+  v2.100.0 on `test` and `prod`, and CrowdyCPP's parity gate, which compares its snapshot
+  with the pinned CrowdyJS's schema, cannot be green against both. Keep `dev`'s `schema.gql`
+  at the schema `test` and `prod` serve when a release is about to be promoted. The
+  eighteen root fields v2.98.0 to v2.100.0 added (seat plans, the sign-in line) are not
+  wrapped: the sign-in line is the next release's.
+- **`dompurify` 3.5.1.** It is a direct dependency only to pin what the Monaco packages
+  pull in (`overrides`); nothing in `src` imports it. `npm audit --audit-level=high` is
+  clean again.
+- **Credentials stay out of text** (`src/credential-text.ts`, internal, not exported; the
+  same rules as CrowdyPy's `_scrub.py`, change them together):
+  - `bearerHeader(token)` builds every `Authorization` header (`client.ts`,
+    `lb-cookie-store.ts`, `bootstrap-rediscover.ts`, `crowdy-dsh/transport.ts`,
+    `grid-program/host.ts`). It refuses exactly what `fetch` refuses in a header value (a
+    NUL, a line break, a character above U+00FF) with a `CrowdyProtocolError` of
+    fixed text and no cause, marked so that `GraphQLClient.noteFailure` leaves the
+    unreachable count as it is (`wasNotSent`). **The rule is no wider than `fetch`'s on
+    purpose:** a token that travelled before still travels. **And no narrower: `fetch`
+    trims the whole value, `Bearer ` and the token, so only the token's END is trimmed
+    before the check.** A line break at the token's start is inside the value (the first
+    build trimmed both ends and let it through; the security review found it). One test
+    holds the check to the real `Headers` over every combination of start, middle and end.
+    A new place that builds a Bearer header calls `bearerHeader`.
+  - `causeWithout(error, token)` is applied where a `fetch` failure becomes a
+    `CrowdyNetworkError`: the cause is kept as it is unless its text holds the token. The
+    scrub looks for the token as given and with the white space at its ends trimmed, which
+    is how an HTTP client quotes a value. It reads the error's own message only: a cause
+    nested in a caller's `fetch` error is kept as it is.
+  - `shown(text, token, max)` is the one rule for a text a hub connection got from its
+    gateway or its socket (`domains/exec.ts`: `socketFailureText`, the refused upgrade's
+    body): every copy of the connect token out, raw and percent-encoded to any depth in
+    either case and mixed (`withoutSecret`, a matcher that follows every reading at once
+    and builds no `RegExp` from the token), then whatever follows `token=` however it was
+    written (`withoutTokenQuery`: the query, entity and JSON-escape forms), then folded and
+    cut. **Scrub, then cut**: the refused body is read 4,096 characters past the 500 that
+    are shown. A text its SENDER cut (a close reason holds 123 bytes) can end inside the
+    token: `withoutSecretStartAtEnd` takes eight or more of the token's first characters
+    off the end of a text. A close reason (`closeReason`, for `closedError` and
+    `onAccessEnded`) gets the scrubs (`withoutConnectToken`) without the folding, so a
+    reason that quotes nothing is byte for byte what the gateway sent.
+  - `socketWentElsewhere(socket, asked)` (`no-redirect.ts`) is asked when a hub connection's
+    socket opens (`dialOnce`), in graphql-ws's `opened` event, which fires before
+    `connection_init` (`realtime.ts`), and when a grid program's socket opens
+    (`grid-program/host.ts`): another scheme, host or path in `socket.url` closes the socket
+    with nothing sent. **`http:` and `https:` are compared as `ws:` and `wss:`**: a browser's
+    socket, Node 24's built-in one and `ws` 8 all rewrite the scheme and report the
+    rewritten address with no redirect (run, not read). **The subscription is compared with
+    the address graphql-ws was handed (`dialedWsUrl`), never with `wsUrl` as it is when the
+    socket opens**, which a re-discovery or a server's word can have moved. A socket with no
+    `url` is not judged. The binary relay uses the platform's own `WebSocket` and is not
+    checked.
+  - Tests: `test/unit/credentials-stay-put.test.mjs` (real `ws` servers that refuse an
+    upgrade, close with a reason, and redirect). The pull request lists the mutations that
+    each fail it.
+  - **The grid-program host** relays a failed request's text into a sandboxed program that
+    is never given the grid token: a token that cannot travel is a fixed text there, and
+    any other failure's words go without the token.
+  - **Not changed:** the binary relay's constructor error is logged as it is (its
+    subprotocol is base64url, which no constructor refuses). Control characters other than
+    NUL, CR and LF pass `bearerHeader`, as they pass `Headers`. `NODE_DEBUG` prints the
+    connect URL, which is Node's: the README says so.
+
+**18.44.0: a game server hears what changed about its players, in two halves (2026-12-02,
+branch `feat/fleet-named-refusals-and-notices`; the Minecraft mod's MC-36, MC-37, MC-40,
+MC-41, MC-45 and MC-46).** It wraps three server releases, and each part works when its
+server is there:
+
+| Part | Needs | On that date |
+|---|---|---|
+| Named refusals and player notices (the first half, below) | realtime servers v0.52.0 | on no tier |
+| `playerChanges`, `orgTokenOperations`, `completeThrough`, `newestCreatedAt`, `calls`, the held-back reads | Application API v2.97.0 | on dev; test and prod run v2.96.0 |
+| The held-back fields' values, and `START_FAILED: ` | hub servers on ck-exec 0.28.0 | on dev |
+
+`schema.gql` is the Application API repository's at `dev/v2.97.0` (2cddf757), taken with
+`git show dev/v2.97.0:schema.gql` into a file and `npm run schema:sync:paths -- --schema
+<file>`, then `npm run codegen`. **The second half is after the first, below: read "The
+floor" there before you add a field to an existing document.**
+
+**The first half: named refusals and player notices.** It needs realtime servers v0.52.0
+for the two new forms; on an older server nothing changes. The wire is the realtime
+servers' contract for v0.52.0 (`WIRE-v0.52.md` in the workspace's `worktrees/mc-next/`): the
+only description of the servers this was built from. **Two answers from Michael
+(2026-12-02):** the extra bytes of a named refusal and the notices are data out, as every
+datagram a session is sent; and CrowdyJS's `sendRefused` stays as built (it never fires for
+a three-byte refusal), while CrowdyCPP keeps its sequence guess for three bytes and uses
+the name when there is one.
+
+- **The wire** (`src/binary-wire.ts`, `src/fleet-wire.ts`): `ClientCapability.FLEET_NAMED_REFUSAL`
+  (16) and `FLEET_PLAYER_NOTICES` (32), `WireMessageType.FLEET_PLAYER_CHANGED` (**61**; 54
+  was taken). `parseFleetRefusal` reads a `GENERIC_ERROR_MESSAGE` of **3 or 11 bytes and
+  nothing else**: the length says the form, alone and as a bundle member, so the reader
+  never asks which server it is on. `parseFleetPlayerChanged` reads 61, **10 bytes exactly
+  and a `what` that is not 0**; its envelope and verification are 52's, in the same branch
+  of `readMember`. A wrong length is `malformed`: counted, dropped. Two things are stricter
+  than what was there: a type 3 of 4 bytes or more used to be read as its first 3 (no
+  server sends one), and the reader of 52 still ignores bytes after its tenth where 61's
+  does not (CrowdyCPP's reader of 52 is exact too). **`parseNotification` and
+  `parsePlayerDatagram` are untouched:** a player's own session is never sent either form,
+  and the relay sets neither bit. `FleetInbound` gains `{ kind: 'playerChanged' }`, and a
+  named refusal is the `notification` kind with `named: true` and `playerGameTokenId`
+  (a string, or `null` for id 0); a 3-byte refusal's message has neither field, so it is
+  the object it always was.
+- **The fixture every SDK copies:** `test/unit/fixtures/fleet-v0.52-frames.json`. Its
+  `capabilities`, `refusals` and `playerChanged` cases are the contract's golden bytes
+  (section 7, the client's rows); its `rejected` cases are made from them by the rule each
+  states. `fleet-wire-v052.test.mjs` checks every case twice: against bytes written out
+  with `node:crypto` (`fleet-frames.mjs`) and against the codecs. The contract's vectors
+  for what the Application API sends the realtime servers are left out: they are no
+  client's, and the content policy refuses the name of their key. **The Application API's
+  fixture generator (`binary-wire-fixtures.json`) needs no new case:** its corpus is a
+  player's session through the relay, which is never sent the new forms. The contract's
+  capability vectors carry a uuid of 32 bytes `0x30`; `serializeClientCapabilities` writes
+  32 zero bytes, as it always has, so the test reproduces the vector with
+  `serializeLongSpatial` and holds what the SDK sends to the same layout.
+- **`FleetSession` sets both bits unless told not to** (`namedRefusals`, `playerNotices`,
+  both default true; `setNamedRefusals`, `setPlayerNotices`). An older server stores
+  unknown bits and ignores them. **This is the one line of an existing test that changed:**
+  `fleet-session.test.mjs` pinned the flags word of a default session (`1 | 2 | 8`, now
+  `1 | 2 | 8 | 16 | 32`).
+- **A named refusal** (`dispatchNamedError`). `sentUnder` is now a short list for each of
+  the 256 sequence numbers: the last message, which a 3-byte refusal is matched against
+  exactly as before (`lastSentUnder`, `previousAt`), and the earlier ones still inside the
+  3 seconds a refusal can take (`KEEPALIVE_ANSWER_WAIT_MS`), each with the id in its tail
+  (`tailId`). A named refusal is matched by number and id, so what another player sent
+  under the number does not matter. **The id of a named refusal is read only when the
+  frame verified** (security review, 2026-12-02: anyone who can reach the socket can write
+  any id into an 11-byte datagram). An unverified one goes to `dispatchError`, the
+  three-byte path, which reads no id: `genericError` gets three arguments, `keepalive` is
+  judged by the sequence number, and only `namedRefusalsReceived` says it was 11 bytes.
+  **`player` on `genericError` therefore means "the realtime server signed this", and
+  `null` is the server's word too. Never pass an unverified id to a handler.** The codec
+  (`parseFleetDatagram`) still returns what the frame says, with `verified` beside it, and
+  the shared fixture's alone cases say so. Order for one verified frame:
+  `genericError(notification, true, keepalive, player)` first; then, **when it named a
+  player**, either the not-present report (a heartbeat refused `UNAUTHORIZED` for a
+  row the table holds, when every one of that player's messages under the number was a
+  heartbeat for one actor and place: `keepaliveRefused(..., named = true)` skips the
+  `previousAt` rule) or `sendRefused(FleetSendRefused)`. Id 0 is the session's own
+  (`player` null, `ownSendsRefused`) and reports nothing more. A player the table does not
+  hold still reaches `sendRefused`, with `carried: false` and `userId: null`
+  (`sendRefusalsNotCarried`): CrowdyCPP does the same. **No refusal changes a carry or any
+  other state, named or not.** Do not make the session carry again or release on one: a
+  carry takes the player from another session, and most causes of `UNAUTHORIZED` are not
+  about the carry.
+- **The send records are bounded twice** (security review): by time (3 seconds, pruned as
+  a number is used again) and by a cap for each number, `sendRecordsPerSequence`: what a
+  session whose players all send at the platform's budget can reach in those 3 seconds
+  (`maxPlayers` x (1,000 + 500 x 3) / 256, and 4 for the session's own messages; 2,508 for
+  256 players). Past it the OLDEST record goes and `sendRecordsDropped` counts it. The
+  newest record is never dropped, so the three-byte path is untouched; a named refusal of
+  a dropped send still names its player and is not known to be a heartbeat's. If the
+  platform's budget changes, change `PLAYER_MESSAGES_PER_SECOND` and
+  `PLAYER_MESSAGE_BURST` with it.
+- **A 3-byte refusal is handled as 18.43.0 handled it**, with the bits on or off:
+  `dispatchError` is the old function, `genericError` is called with three arguments, and
+  nothing reaches `sendRefused`. **CrowdyCPP differs here:** its `sendRefused` also fires
+  for a 3-byte refusal when the sequence number can only be one player's (its 0.95 guess).
+  CrowdyJS never had that and this branch did not add it. Measured once (2026-12-02):
+  1,500 random steps for each of 40 seeds, three-byte refusals in every envelope, against
+  18.43.0's build and this branch's with the bits on and off: 21,315 handler calls, 19,040
+  refusals, 1,023 not-present reports and 555,302 datagrams, all the same.
+- **A notice** (`onPlayerChanged`): `playerChanged({ playerGameTokenId, userId, what: {
+  groups, contacts, comm, appState, raw } })`. `playerGameTokenId` is the row's id (the new
+  one while a carry with `replaces` waits and the server still names the old), `userId`
+  is null until a carry's answer named it, and `raw` keeps the bits this build does not
+  know. A notice for an id the table does not hold is counted (`playerNoticesIgnored`) and
+  not delivered. **The session reads nothing again and makes no Application API call:** it
+  never has, and the game server decides. No de-duplication here either: the server sends
+  at most one a second for a player, and the same change can be two notices.
+- **Names.** New public names say "heartbeat" (`FleetSendRefused.heartbeat`); the older
+  ones (`keepalive`, `keepalivesRefused`, `KEEPALIVE_ANSWER_WAIT_MS`) stay, because callers
+  hold them.
+- **Tests:** `test/unit/fleet-wire-v052.test.mjs` (the fixture, both forms of a refusal,
+  61 in each envelope against 52 case for case, every wrong length) and
+  `test/unit/fleet-named-refusals-and-notices.test.mjs` (the bits and their switches, a
+  busy session, a refusal for a player not carried, an unverified one, id 0, an older
+  server, a notice for a player not carried, unknown `what` bits, order inside one bundle).
+  No live suite was run: v0.52.0 was on no tier. The fleet live suite's step 8 (a message
+  for a player the session does not carry) now asserts the name when the refusal is 11
+  bytes and notes which form it was; **that branch of the step has never run.** It has no
+  step for a notice yet: add one when a tier has v0.52.0 (change a carried player's
+  contacts through the Application API and wait for `playerChanged`).
+- **CrowdyCPP and CrowdyPy mirror:** the two bits and their defaults and switches; type 61;
+  the 3-or-11 rule and the 10-byte rule; the fixture file, byte for byte; `sendRefused` by
+  name (CrowdyCPP's already exists and gains the named path); the fourth piece of
+  `genericError`, for a verified refusal only; the not-present report without the sequence
+  rule for a named refusal; `playerChanged`; the seven counters; a bound on what is kept
+  for each sequence number.
+
+**The second half: what Application API v2.97.0 and ck-exec 0.28.0 add.**
+
+- **`fleetSessions.playerChanges({ appId, userIds, since? })`** wraps `playerChanges`
+  (MC-37, the read): an org token with `fleet:session`, or an admin's session with
+  `manage_players`, so it uses `assertOrganizationServerForOrgToken` as `list` and `close`
+  do. More than 1,000 ids is refused locally with the count and no id
+  (`PLAYER_CHANGES_MAX_USER_IDS`, as `MANAGED_PLAYERS_DELETE_MAX`). `since` is written only
+  when given. It is a game server's run-time call and it is new: against v2.96.0 it fails
+  (HTTP 400), and its doc says to keep the periodic re-read there.
+- **`fleetSessions.readPlayer({ appId, token, what? })`** is the helper the mod asked for:
+  `myTeams`, `myChannels`, `myContacts`, `myBlocks`, `userAppState` and, with `comm: true`,
+  `myCommSettings`, as ONE document (`FleetPlayerRead.graphql`, each field behind
+  `@include`), sent with the PLAYER's token. `what` has the notice's names (`groups`,
+  `contacts`, `comm`, `appState`), so `playerChanged`'s `what` is passed as it is; only a
+  key that is `true` reads. Its selections are copies of the single documents', and a test
+  holds them equal: **change `MyTeams.graphql` and this one together.** It raises no floor.
+- **`GraphQLRequestOptions.bearer`** is how that request carries another token: the
+  transport sends it in place of the client's own, for that request alone, and the session
+  is untouched (`bearer()` still answers the client's). It is not a second way to sign in:
+  nothing is stored. A token given where a player's belongs is described in the error and
+  never shown (the 18.40.1 rule). The first design was a second client for each player;
+  one option on a request is smaller and shares the endpoint, the cookie and the
+  re-discovery.
+- **The floor, and the one rule that came out of it (Michael, 2026-12-02): a call a game or
+  a game server makes at run time must not break against the tier's older API for a field
+  it may not need. Developer tooling may simply need the new API.** A GraphQL server
+  validates the whole document first, so one unknown field refuses the request: **HTTP 400**
+  with `GRAPHQL_VALIDATION_FAILED` and `Cannot query field "x" on type "T".` in the body,
+  which the transport throws as `CrowdyHttpError` (measured with the Apollo Server the API
+  pins over the schema of `dev/v2.96.0`). Seven documents name something of v2.97.0, and a
+  test holds the list exact by validating every document against a v2.96.0 schema
+  (`application-api-v2-97.test.mjs`, "what needs Application API v2.97.0"):
+
+  | Call | Kind | Decision |
+  |---|---|---|
+  | `voxels.listByDistance` (`completeThrough`) | run time (games, `ChunkStore.catchUp`) | selected by default, **with a fallback** |
+  | `fleetSessions.playerChanges` | run time, new | needs v2.97.0 |
+  | `usage.orgTokenOperations` | tooling, new | needs v2.97.0 |
+  | `voxels.count` (`newestCreatedAt`) | tooling | needs v2.97.0 |
+  | `usage.appGraphqlOperations` (`calls`, `to`) | tooling | needs v2.97.0 |
+  | `exec.instances` (filter, new fields) | tooling | needs v2.97.0 |
+  | `exec.status` (`heldBack`) | tooling | needs v2.97.0 |
+
+  `exec.activateVersion` and `exec.setEnabled` share `ExecAppStatusFields`, so `heldBack`
+  is selected in the `ExecAppStatus` query alone and not in the fragment: a rollback and
+  the kill switch keep their floor. `appSummary`'s rows do not select `calls` for the same
+  reason.
+- **The fallback** (`src/schema-floor.ts`, internal, not exported): `listByDistance` asks
+  with the field; on a refusal that is ONLY `Cannot query field "completeThrough" on type
+  "VoxelUpdatesByDistanceResponse".` (every entry, with the validation code; a 400's JSON
+  body or a 200's errors) it asks again once without the field and asks without it for the
+  rest of that `VoxelsAPI`'s life. `completeThrough` is then `null`, never absent
+  (`VoxelUpdatesByDistance`). The older document is the generated one with the field taken
+  out (`withoutField`), so the operation keeps its name in the usage counts. An API rolled
+  back behind a running client is followed too. **It does not ask again later:** a game
+  server that outlives an API upgrade gets `completeThrough` after a restart. That is the
+  simple form; a timed re-probe is the next step if it matters. Use `schema-floor.ts`
+  for the next field a run-time call gains, and add the document to the test's list.
+- **Stored edits.** The `since` rule in the README and the doc comment is the schema's:
+  read once without `since`, then pass `completeThrough`, no margin; every page of one read
+  with the same `since`, keeping the first page's. `ChunkStore.catchUp` still passes its
+  own time (30 s before the connection dropped) and was left alone. **`PLATFORM_BUSY` on a
+  voxel write** (`updateVoxel`, `updateChunk`, an applied rollback) arrives as
+  `extensions.code` with `httpStatus: 503` and `retryAfterMs`, no `blame`: `platformBusyOf`
+  read it already, and `ChunkStore`'s write-back already retries it
+  (`refusedBeforeRunning`). No code changed for it; the docs and a test say so.
+- **Calls by operation (MC-40).** `usage.orgTokenOperations(orgId, { from, to?,
+  orgTokenId?, appId?, perMinute? })` (a person's session, `view_usage`; an org admin's
+  call, so it passes `sdk-audience.test.mjs`), and `appGraphqlOperations` gained a fifth
+  positional argument, `to`, and `calls` on each row.
+- **Hubs that cannot start (MC-45, MC-46).** `exec.instances(appId, { heldBack?,
+  nodeType?, key? })`, the new `ExecInstance` fields, `exec.status().heldBack`
+  (`ExecHeldBack`; `ExecAppStatus.heldBack` is optional in the type because the mutations'
+  answers lack it). **`CrowdyExecError.startFailed`** is true for status `Unavailable` with
+  a message that STARTS `START_FAILED: ` (`EXEC_START_FAILED`), and for nothing else.
+  `retryable` was left true, as for every `Unavailable`. **What retried an `Unavailable`:**
+  `KitRuntime.call` sent a call that carries an action id again after one, within
+  100 to 400 ms, up to `retries` times: it no longer does for `startFailed`.
+  `ExecConnection.replyTo` sends a frame again only when NO reply came (a thrown
+  `Unavailable`: the connection closed, could not be opened or sent on) or after `Moved`; a
+  reply with status `Unavailable` was never sent again there, and the check for
+  `startFailed` in its `catch` cannot fire today (no thrown error carries the code). The
+  reconnect loop, the mirrors' resyncs and `ExecClientHalves` retry on their own clocks and
+  never on a reply's status. Not covered: a hub's own coded refusal `kit:unavailable`
+  (another hub did not answer it), which the kit still sends again with an action id.
+  **ck-exec's shared fixture did not change:** `exec-client-frames.json` is byte for byte
+  ck-exec's `dev` (703cfbd, `dev/v0.28.0`), which has no `START_FAILED` case, so the cases
+  are this repository's own (`exec-start-failed.test.mjs`).
+- **Two findings from CrowdyPy's security review, checked here.** (a) **Logging a client
+  printed its Bearer token:** `console.log(client)`, `JSON.stringify(client)` and the same
+  for every sub-client reached `SessionStore.token`, an org token on a game server among
+  them. No answer has a `toJSON` (they are plain objects), and `FleetSession`'s showed no
+  token, so the documented hooks were clean; the client was not. `SessionStore` now holds
+  the token in a `#private` field with a `toJSON` and an inspect hook that say only
+  `hasToken` (also hiding a caller's `TokenStore`), and `BinaryRelayTransport` (the token's
+  bytes in its signing context, the token in its subprotocol) and `ExecConnection` (the
+  connect token) have the same two hooks. **A class that holds a token gets both hooks.**
+  (b) **The transport followed redirects:** it passed no redirect mode, so the `fetch` in
+  use decided. Measured on Node 20 and 24: the platform's `fetch` follows a 307 or 308 to
+  another origin without `Authorization` and `Cookie` but WITH the POST body (a password at
+  sign-in), keeps the token on a same-origin redirect, and reads the answer as the API's;
+  a caller's own `fetch` may keep the token. Every request that carries a token now sends
+  `redirect: 'manual'` and refuses a redirect answer (`src/no-redirect.ts`: the GraphQL
+  transport, the re-discovery probe, the sticky-cookie request, a grid program's host, the
+  model catalog). A caller's `fetch` must honour it or not follow redirects off the origin
+  (`GraphQLClientConfig.fetch`'s doc, the README). `src/session.ts` is a code owner's
+  file: the pull request carries the security review.
+- **Tests:** `application-api-v2-97.test.mjs` (every wrapper, one HTTP request for
+  `readPlayer`, the fallback against the measured 400 body, the floor list),
+  `exec-start-failed.test.mjs`, `token-safety.test.mjs` (logging, and redirects against two
+  local HTTP servers). `client-surface.test.mjs` lists the new methods. One existing
+  assertion moved with the release: `stored-edits.test.mjs` pinned the count's selection.
+  **No live suite was run** (the rules of this work touched no tier): nothing live has
+  exercised `playerChanges`, `readPlayer`, `completeThrough` or a `START_FAILED` reply.
+- **CrowdyCPP and CrowdyPy mirror from this half:** `playerChanges` with its limit and
+  guard; the one-request read with the player's token; `completeThrough` with the fallback
+  for a run-time read and `null` when absent; `newestCreatedAt`; `orgTokenOperations`, `to`
+  and `calls`; the instances filter, the new fields and `heldBack`; `startFailed` (the
+  prefix at the start, status `Unavailable`) and no resend for it; the same floor table;
+  no redirect followed with the bearer; no token in a logged client.
+- **The security review of the whole branch (2026-12-02, at b8916d4)** found no critical,
+  high or medium issue, and two lows, both fixed after it: an unverified 11-byte refusal
+  passed its id to `genericError`, and the send records were pruned by time alone (the two
+  bullets of the first half that say "security review"). Recorded and not changed: an
+  answer such as `AppTokenResponse` is plain data, so logging a whole answer logs its
+  token and pass; a caller's own `fetch` that follows redirects would carry the bearer.
+- **To publish:** the pull request onto `dev` (opened 2026-12-02, with the review in its
+  body) is merged by its owner, and the merge commit tagged `dev/v18.44.0`. Application
+  API v2.97.0 is on dev, so the tag can follow the merge.
+  **Test and prod: after their Application API is v2.97.0** for the four developer calls
+  (Studio has its own documents and is not affected); the run-time calls work on v2.96.0.
+
 **18.43.0: the player pass (2026-12-02, branch `feat/player-pass`; the Minecraft mod's
 MC-35).** An organization's game server makes hub calls for the players it names (call-as),
 and nothing checked the player. An app can now require the player's pass: the Application
 API's signed statement that the player is signed in to the app. The contract between the
-repositories is the workspace's `worktrees/mc-round-10/MC35-SPEC.md` (its section 8 is the
+repositories is `SPEC-2026-12-02-player-pass.md` in the workspace's project records (its section 8 is the
 wire and schema as built); cks-game-api's `docs/PLAYER-PASS.md` is the API's record. It
 needs Application API v2.96.0 for the fields it selects, and hub servers on ck-exec 0.27.0
 for `vouch`. `schema.gql` is cks-game-api's `dev/v2.96.0` (79cb03a7), synced from
@@ -1556,7 +1886,8 @@ not a running service and is not a schema source; gameplay data lives in
   `runOptimisticAction`. The model-backed kit went in 18.0.0.
 - `src/fleet-wire.ts` and `src/fleet/`: the fleet session, as its wire codecs (pure, in the root
   entry) and `FleetSession` over `node:dgram` (`@crowdedkingdoms/crowdyjs/fleet`, the only entry
-  that opens a UDP socket; the core client never imports it).
+  that opens a UDP socket; the core client never imports it). The golden bytes other SDKs
+  copy are `test/unit/fixtures/fleet-v0.52-frames.json`.
 - `schema.gql` + `src/generated/graphql.ts` + `src/generated/graphql-schema.ts` — committed artifacts. Refresh from
   the published SDL (`npm run schema:sync:prod` + `npm run codegen`); never
   depend on sibling repos at build time.

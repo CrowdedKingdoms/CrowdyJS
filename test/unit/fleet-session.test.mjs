@@ -201,9 +201,11 @@ test('connect binds with the capabilities first, under the session\u2019s own id
   assert.equal(caps.signedByFleet, true);
   assert.deepEqual(caps.chunk, ['0', '0', '0']);
   assert.equal(caps.uuid, '');
-  // [u32 flags][8B nonce]: signed bundles, bound control frames, and its own players' state.
+  // [u32 flags][8B nonce]: signed bundles, bound control frames, its own players' state, and
+  // since 18.44.0 the two bits a session sets unless told not to: refusals that name their
+  // player (16) and notices of a carried player's changes (32).
   assert.equal(caps.payload.length, 12);
-  assert.equal(caps.payload.readUInt32LE(0), 1 | 2 | 8);
+  assert.equal(caps.payload.readUInt32LE(0), 1 | 2 | 8 | 16 | 32);
   assert.notEqual(hex(caps.payload.subarray(4)), '0000000000000000');
   assert.equal(h.fleet.status, 'connecting');
 

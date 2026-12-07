@@ -1,0 +1,71 @@
+query FleetPlayerRead(
+  $appId: BigInt!
+  $groups: Boolean!
+  $contacts: Boolean!
+  $comm: Boolean!
+  $appState: Boolean!
+) {
+  myTeams(appId: $appId) @include(if: $groups) {
+    group {
+      groupId
+      appId
+      groupType
+      name
+      description
+      ownerUserId
+      membershipPolicy
+      status
+      defaultRoleId
+      createdAt
+    }
+    roles {
+      groupRoleId
+      roleName
+      rank
+      isSystem
+      permissions
+    }
+    permissions
+    joinedAt
+  }
+  myChannels(appId: $appId) @include(if: $groups) {
+    group {
+      groupId
+      appId
+      groupType
+      name
+      description
+      ownerUserId
+      membershipPolicy
+      status
+      defaultRoleId
+      createdAt
+    }
+    roles {
+      groupRoleId
+      roleName
+      rank
+      isSystem
+      permissions
+    }
+    permissions
+    joinedAt
+  }
+  myContacts(appId: $appId) @include(if: $contacts) {
+    ...PlayerContactFields
+  }
+  myBlocks(appId: $appId) @include(if: $contacts) {
+    userId
+    createdAt
+  }
+  myCommSettings(appId: $appId) @include(if: $comm) {
+    ...CommSettingsFields
+  }
+  userAppState(appId: $appId) @include(if: $appState) {
+    userId
+    appId
+    state
+    createdAt
+    updatedAt
+  }
+}
