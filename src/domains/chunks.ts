@@ -149,14 +149,19 @@ export class ChunksAPI {
    * individual voxel update and asynchronously uploading the chunk to the CDN.
    * **Writes world state.** Leaves `chunkState` and LODs untouched.
    *
+   * A write that cannot be recorded within 5 seconds is refused `PLATFORM_BUSY`
+   * and nothing is written (Application API v2.97.0): `platformBusyOf(error)`
+   * reads it, with the wait the API names. Send the write again after that wait.
+   *
    * @param input - {@link ChunkUpdateInput}: `appId`, `coordinates`, an optional
    *   base64 `voxels` grid (the decoded buffer must be exactly 4096 bytes — one
    *   voxel-type byte `0-255` per voxel, indexed `x + y*16 + z*256`), and
    *   optional `voxelStates` overrides.
    * @returns The updated {@link Chunk}.
    * @throws {CrowdyGraphQLError} `BAD_USER_INPUT` (e.g. a `voxels` buffer that
-   *   isn't 4096 bytes), `UNAUTHENTICATED`, or `FORBIDDEN` if an app-scoped token
-   *   targets another app.
+   *   isn't 4096 bytes), `UNAUTHENTICATED`, `FORBIDDEN` if an app-scoped token
+   *   targets another app, or `PLATFORM_BUSY` (nothing was written;
+   *   `platformBusyOf`).
    */
   async update(
     input: UpdateChunkMutationVariables['input']

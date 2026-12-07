@@ -31,6 +31,7 @@ import {
   FLEET_MAX_DATAGRAM_BYTES,
   FLEET_TOKEN_CHARS,
   FleetCarryStatus,
+  FleetPlayerChange,
   parseFleetDatagram,
   serializeFleetCarry,
   serializeFleetRelease,
@@ -146,6 +147,76 @@ export interface FleetReleased {
   reason: number;
 }
 
+/**
+ * A refusal named the carried player its send was for, in a frame that verified
+ * ({@link FleetHandlers.sendRefused}; realtime servers v0.52.0).
+ *
+ * The session changes no carry on a refusal, because most reasons are not about the carry:
+ *
+ * - `TOKEN_EXPIRED`: the send landed just before the player's own token expired. Refresh
+ *   the player's token and carry the player again with `replaces`. Without a new carry,
+ *   `released` with reason 2 follows.
+ * - `UNAUTHORIZED`, one of: the realtime server does not count the player as carried by
+ *   this session (released, idle, sign-in ended, carried by another session, whose
+ *   `FLEET_RELEASED` can be lost): carry again if you mean to, or stop serving the player;
+ *   a permission is missing (access, voice, video, text, direct message, voxel write); the
+ *   place's permissions were still loading: send again; the actor is another player's; a
+ *   communication rule refused it; the player's access to the app is suspended or ended.
+ * - `APP_PAUSED`: the app is paused; nothing the player did.
+ * - `INVALID_REQUEST`, `INVALID_APP_ID`, `USER_NOT_AUTHENTICATED`: the message itself.
+ *
+ * A send past the player's rate budget is dropped without a refusal, so it never comes here.
+ */
+export interface FleetSendRefused {
+  /** The game token id the refused message named in its tail: the player's. */
+  playerGameTokenId: string;
+  /** The player's user id when this session's table holds the player and knows it; null otherwise. */
+  userId: string | null;
+  /** The sequence number the refused send resolved with. */
+  sequence: number;
+  /** The error code, as `genericError` names it (`'UNAUTHORIZED'`, `'TOKEN_EXPIRED'`, ...). */
+  code: Notified<'genericError'>['errorCode'];
+  /**
+   * Whether this session counted the player as carried when the refusal arrived. False for
+   * a player the session released, or was told was released, after the send left, and for
+   * one whose carry on another realtime server is still waiting for its answer.
+   */
+  carried: boolean;
+  /**
+   * True when the refused message was a heartbeat: every message the session sent for the
+   * player under that sequence number in the last {@link KEEPALIVE_ANSWER_WAIT_MS} was one.
+   * A heartbeat refused `UNAUTHORIZED` for a player the session holds is reported by
+   * `notPresent` and does not come here, unless those heartbeats were for more than one
+   * actor or place and nothing says which was refused.
+   */
+  heartbeat: boolean;
+}
+
+/**
+ * Something about a carried player changed ({@link FleetHandlers.playerChanged}; realtime
+ * servers v0.52.0). The notice says what kind of thing changed. It does not say who changed
+ * it or what the new value is: read what the flags name again from the Application API,
+ * with the player's token.
+ */
+export interface FleetPlayerChanged {
+  /** The id this session holds the player under now. */
+  playerGameTokenId: string;
+  /** The player's user id when the session knows it from the carry's answer; null otherwise. */
+  userId: string | null;
+  what: {
+    /** The player's teams and channels: memberships and roles. */
+    groups: boolean;
+    /** The player's contacts and blocks. */
+    contacts: boolean;
+    /** The player's communication settings. */
+    comm: boolean;
+    /** The player's app state. */
+    appState: boolean;
+    /** The byte as it was sent, with the bits this build does not know. */
+    raw: number;
+  };
+}
+
 /** One row of {@link FleetSession.players}. */
 export interface FleetPlayer {
   gameTokenId: string;
@@ -189,6 +260,15 @@ export const NOT_PRESENT_IDLE_MS = 30_000;
 
 /** The most not-present reports a session holds at once; past it a refusal is only counted. */
 const MAX_NOT_PRESENT_REPORTS = 4_096;
+
+/**
+ * A carried player's message budget on the platform: this many a second, with bursts to
+ * {@link PLAYER_MESSAGE_BURST}. A message past it is dropped there without a refusal.
+ */
+const PLAYER_MESSAGES_PER_SECOND = 500;
+const PLAYER_MESSAGE_BURST = 1_000;
+/** Room in each sequence number's records for the session's own messages (carries, capabilities, heartbeats). */
+const OWN_SEND_RECORDS = 4;
 
 /**
  * A carried player's keepalive was answered `UNAUTHORIZED`: the player's actor is not present
@@ -273,8 +353,53 @@ export interface FleetHandlers {
    * where the keepalive named, and the realtime servers answer every keepalive there the same
    * way, every few seconds. The session reports that once, through {@link notPresent}; a
    * handler that reads every refusal can tell the repeats by this.
+   *
+   * `player` is given only for a refusal in its named form that verified (realtime servers
+   * v0.52.0, to a session that asked for it: {@link FleetSessionConfig.namedRefusals}): the
+   * game token id the refused message named, a player's, or `null` for a message the
+   * session sent under its own id (a carry, a release, its capabilities, its own
+   * heartbeat). With a name, `keepalive` is true when every message sent for that player
+   * under that sequence number in the last {@link KEEPALIVE_ANSWER_WAIT_MS} was a
+   * heartbeat. Such a refusal also reaches {@link sendRefused} or {@link notPresent}, after
+   * this handler.
+   *
+   * **A refusal that did not verify never names a player.** Anyone who can send a datagram
+   * to the session's socket can write any id into an 11-byte refusal, so the session reads
+   * nothing from that id: the handler is called with three arguments, exactly as for a
+   * three-byte refusal with the same sequence number and code. When `player` is given, the
+   * realtime server signed it.
    */
-  genericError?(notification: Notified<'genericError'>, verified: boolean, keepalive: boolean): void;
+  genericError?(
+    notification: Notified<'genericError'>,
+    verified: boolean,
+    keepalive: boolean,
+    player?: string | null,
+  ): void;
+  /**
+   * A refusal named the carried player its send was for, in a frame that verified
+   * ({@link FleetSendRefused}; realtime servers v0.52.0). Called after `genericError` for the
+   * same frame, for every code, whatever the session's send rate: the name comes from the
+   * refusal and not from its sequence number. `UNAUTHORIZED` for a send the session believed
+   * it could make is the sign that the realtime server no longer counts the player as
+   * carried here when `FLEET_RELEASED` was lost. Not called for: a three-byte refusal (an
+   * older server, the bit off, or the moment before the session's capabilities arrive); a
+   * refusal that did not verify, whose id is read by nothing; a refusal of the session's
+   * own message; a heartbeat
+   * refused `UNAUTHORIZED` for a player the session holds, which `notPresent` reports once
+   * ({@link FleetSendRefused.heartbeat} has the one exception). The session changes no
+   * carry on it.
+   */
+  sendRefused?(refused: FleetSendRefused): void;
+  /**
+   * Something about a player this session carries changed, in a frame that verified
+   * ({@link FleetPlayerChanged}; realtime servers v0.52.0, to a session that asked for it:
+   * {@link FleetSessionConfig.playerNotices}). The session reads nothing again by itself:
+   * the game server decides what to read, with the player's token. At most one a second
+   * for a player; the same change can be told twice; and a notice can be lost, so keep a
+   * slow re-read of each player behind it. A notice for a player the session's table does
+   * not hold is counted (`stats().playerNoticesIgnored`) and not delivered.
+   */
+  playerChanged?(change: FleetPlayerChanged): void;
   /**
    * A carried player's keepalive was refused `UNAUTHORIZED`, in a frame that verified: that
    * player's actor is not present where the keepalive named ({@link ActorNotPresent}; realtime
@@ -284,6 +409,13 @@ export interface FleetHandlers {
    * player as before and keeps sending the keepalives at the same rate. The first report
    * needs a refusal whose sequence number only that keepalive can have used in the last 3
    * seconds; once it stands, any refusal of the player's keepalive there keeps it standing.
+   *
+   * A refusal in its named form (realtime servers v0.52.0) says which player it is for, so
+   * the first report then needs only that the player's own messages under that sequence
+   * number in the last 3 seconds were heartbeats for one actor and place: the session's
+   * send rate no longer matters. The report cannot say why the heartbeat was refused: the
+   * player has no access at the place, or the realtime server no longer counts the player
+   * as carried by this session.
    */
   notPresent?(report: ActorNotPresent): void;
   /** That report ended ({@link NotPresentEnd}). Once for each report. */
@@ -347,6 +479,21 @@ export interface FleetSessionConfig {
    * (`ClientCapability.OWN_MEDIA_ECHO`). Default false.
    */
   ownMediaEcho?: boolean;
+  /**
+   * Ask for refusals that name their player (`ClientCapability.FLEET_NAMED_REFUSAL`;
+   * realtime servers v0.52.0). Default true. With it every refusal the session is sent is
+   * 11 bytes and names the carried player the refused message was for, which
+   * {@link FleetHandlers.sendRefused} reports. A server before v0.52.0 ignores the bit and
+   * sends three bytes, and the session reads both forms whatever this is.
+   */
+  namedRefusals?: boolean;
+  /**
+   * Ask to be told when something about a carried player changed
+   * (`ClientCapability.FLEET_PLAYER_NOTICES`, `FLEET_PLAYER_CHANGED`; realtime servers
+   * v0.52.0). Default true. A server before v0.52.0 ignores the bit and sends no notice.
+   * Each notice is a datagram the session is sent, and is metered as every other.
+   */
+  playerNotices?: boolean;
   /** An unanswered `FLEET_CARRY` is sent again this often, with a new time and proof. Default 250. */
   carryRetryMs?: number;
   /** A carry with no answer this long after its first send ends `'timedOut'`. Default 5,000. */
@@ -446,6 +593,27 @@ export interface FleetSessionStats {
   keepalivesRefused: number;
   /** Not-present reports made ({@link FleetHandlers.notPresent}). */
   notPresentReports: number;
+  /** Of `errorsReceived`, those in the 11-byte form that names what the send was for, verified or not. */
+  namedRefusalsReceived: number;
+  /** Reports made to {@link FleetHandlers.sendRefused}: verified refusals that named a player. */
+  sendRefusalsNamed: number;
+  /** Of `sendRefusalsNamed`, those that named a player this session's table did not hold. */
+  sendRefusalsNotCarried: number;
+  /** Verified named refusals of a message the session sent under its own id (id 0). */
+  ownSendsRefused: number;
+  /** `FLEET_PLAYER_CHANGED` notices that verified. */
+  playerNoticesReceived: number;
+  /** Of `playerNoticesReceived`, those that named a player this session's table did not hold: not delivered. */
+  playerNoticesIgnored: number;
+  /**
+   * Records of what was sent under a sequence number that were dropped before a refusal of
+   * them could no longer arrive, because the number held as many as it may. The session
+   * keeps a record of each send for 3 seconds, to match a named refusal to it, and never
+   * more for one sequence number than a session whose players all send at their budget
+   * can reach. Anything but 0 means sends past that budget. A refusal of a send whose
+   * record was dropped still names its player; it is then not known to be a heartbeat's.
+   */
+  sendRecordsDropped: number;
 }
 
 /**
@@ -511,6 +679,11 @@ interface SentUnder {
   previousAt: number | null;
   /** Set when the message was a keepalive that left. `row` is null for the session's own. */
   keepalive: { row: Player | null; playerGameTokenId: string; uuid: string; chunk: { x: string; y: string; z: string } } | null;
+  /**
+   * The game token id in the message's tail once it left: a player's, or the session's own.
+   * It is what a named refusal of the message carries.
+   */
+  tailId: string | null;
 }
 
 /** A not-present report that stands. */
@@ -647,6 +820,12 @@ function speakerChange(list: readonly string[] | null | undefined): SpeakerListC
  * A refusal of a send has no room for a signature when it arrives alone, so `genericError`
  * is told whether it was verified.
  *
+ * From realtime servers v0.52.0 the session is also sent, because it asks for both by
+ * default: every refusal with the carried player its send was for (`sendRefused`,
+ * {@link FleetSessionConfig.namedRefusals}), and a notice when something about a carried
+ * player changed (`playerChanged`, {@link FleetSessionConfig.playerNotices}). An earlier
+ * server ignores the two capability bits and nothing changes.
+ *
  * The session makes no Application API call. {@link refreshDue} says when to call
  * `refreshFleetSession`, and {@link applyRefresh} takes the answer.
  */
@@ -703,8 +882,13 @@ export class FleetSession {
   private ticking = false;
   private inbound: Promise<void> = Promise.resolve();
   private connecting: Promise<void> | null = null;
-  /** The last message sent under each of the 256 sequence numbers, on this connection. */
-  private sentUnder: Array<SentUnder | null> = new Array<SentUnder | null>(256).fill(null);
+  /**
+   * What was sent under each of the 256 sequence numbers on this connection, oldest first:
+   * the last message, which a three-byte refusal is matched against, and before it the
+   * messages a refusal can still arrive for, which a named refusal is matched against by
+   * the id in their tail.
+   */
+  private sentUnder: SentUnder[][] = emptySentUnder();
   /** Every not-present report that stands. */
   private readonly standing = new Set<Standing>();
 
@@ -730,6 +914,13 @@ export class FleetSession {
     carriesRefusedTableFull: 0,
     keepalivesRefused: 0,
     notPresentReports: 0,
+    namedRefusalsReceived: 0,
+    sendRefusalsNamed: 0,
+    sendRefusalsNotCarried: 0,
+    ownSendsRefused: 0,
+    playerNoticesReceived: 0,
+    playerNoticesIgnored: 0,
+    sendRecordsDropped: 0,
   };
 
   constructor(config: FleetSessionConfig) {
@@ -767,7 +958,10 @@ export class FleetSession {
       ClientCapability.BUNDLE_SIGNED |
       ClientCapability.BOUND_CONTROL |
       (config.fleetOwnState ? ClientCapability.FLEET_OWN_STATE : 0) |
-      (config.ownMediaEcho ? ClientCapability.OWN_MEDIA_ECHO : 0);
+      (config.ownMediaEcho ? ClientCapability.OWN_MEDIA_ECHO : 0) |
+      // Both are on unless switched off: a server before v0.52.0 ignores them.
+      (config.namedRefusals === false ? 0 : ClientCapability.FLEET_NAMED_REFUSAL) |
+      (config.playerNotices === false ? 0 : ClientCapability.FLEET_PLAYER_NOTICES);
     this.grantedAtMs = this.now();
     this.expiresAtMs = expiryOf(grant.expiresAt);
   }
@@ -865,7 +1059,7 @@ export class FleetSession {
   private async open(server: FleetServer): Promise<void> {
     const generation = ++this.generation;
     // What was sent to the server the session left gets no answer here.
-    this.sentUnder = new Array<SentUnder | null>(256).fill(null);
+    this.sentUnder = emptySentUnder();
     this.ctx ??= await createFleetSignContext(this.grant.gameTokenId, this.grant.token);
     const nonce = new Uint8Array(CONTROL_NONCE_BYTES);
     crypto.getRandomValues(nonce);
@@ -1060,6 +1254,24 @@ export class FleetSession {
   /** Start or stop asking for a carried speaker's own spatial voice and video. */
   async setOwnMediaEcho(on: boolean): Promise<void> {
     await this.setCapability(ClientCapability.OWN_MEDIA_ECHO, on);
+  }
+
+  /**
+   * Start or stop asking for refusals that name their player
+   * (`ClientCapability.FLEET_NAMED_REFUSAL`; realtime servers v0.52.0). Advertised at once
+   * when connected and it changed. The session reads both forms of a refusal either way.
+   */
+  async setNamedRefusals(on: boolean): Promise<void> {
+    await this.setCapability(ClientCapability.FLEET_NAMED_REFUSAL, on);
+  }
+
+  /**
+   * Start or stop asking to be told when something about a carried player changed
+   * (`ClientCapability.FLEET_PLAYER_NOTICES`; realtime servers v0.52.0). Advertised at once
+   * when connected and it changed.
+   */
+  async setPlayerNotices(on: boolean): Promise<void> {
+    await this.setCapability(ClientCapability.FLEET_PLAYER_NOTICES, on);
   }
 
   private async setCapability(bit: number, on: boolean): Promise<void> {
@@ -1460,9 +1672,39 @@ export class FleetSession {
   private sequence(): number {
     const seq = this.nextSequence;
     this.nextSequence = (this.nextSequence + 1) & 0xff;
-    // Whatever was sent under this number before, a refusal with it now answers this message.
-    this.sentUnder[seq] = { at: this.now(), previousAt: this.sentUnder[seq]?.at ?? null, keepalive: null };
+    // Whatever was sent under this number before, a three-byte refusal with it now answers
+    // this message. A named refusal can still answer an earlier one, while one can arrive.
+    const now = this.now();
+    const under = this.sentUnder[seq];
+    const previousAt = under.at(-1)?.at ?? null;
+    while (under.length > 0 && now - under[0].at > KEEPALIVE_ANSWER_WAIT_MS) under.shift();
+    // Bounded whatever the caller's send rate: the oldest records go first, and are counted.
+    const most = this.sendRecordsPerSequence;
+    while (under.length >= most) {
+      under.shift();
+      this.counters.sendRecordsDropped += 1;
+    }
+    under.push({ at: now, previousAt, keepalive: null, tailId: null });
     return seq;
+  }
+
+  /**
+   * The most send records one sequence number holds. Within the 3 seconds a record is kept,
+   * a player inside the platform's budget sends at most the burst and 3 seconds of the
+   * rate, and the 256 numbers are used in turn, so a session whose players all send at
+   * their budget never reaches this. Sends past the budget are dropped by the platform
+   * anyway; here their oldest records are.
+   */
+  private get sendRecordsPerSequence(): number {
+    const max = this.grant.maxPlayers;
+    const players = typeof max === 'number' && max > 0 ? Math.min(max, FLEET_MAX_PLAYERS_CEILING) : FLEET_MAX_PLAYERS_CEILING;
+    const inWindow = players * (PLAYER_MESSAGE_BURST + (PLAYER_MESSAGES_PER_SECOND * KEEPALIVE_ANSWER_WAIT_MS) / 1_000);
+    return Math.ceil(inWindow / 256) + OWN_SEND_RECORDS;
+  }
+
+  /** The last message sent under a sequence number on this connection, if any was. */
+  private lastSentUnder(seq: number): SentUnder | null {
+    return this.sentUnder[seq & 0xff].at(-1) ?? null;
   }
 
   private transmit(generation: number, datagram: Uint8Array): boolean {
@@ -1490,7 +1732,7 @@ export class FleetSession {
     }
     const generation = this.generation;
     const seq = this.sequence();
-    const sent = this.sentUnder[seq];
+    const sent = this.lastSentUnder(seq);
     let ctx = row.ctx;
     let datagram = await build(ctx, seq);
     // The id the player's sends name can change while a message is being signed (a carry with
@@ -1504,7 +1746,9 @@ export class FleetSession {
     if (!this.transmit(generation, datagram)) {
       throw new CrowdyRealtimeError('the fleet session is not connected', { code: 'FLEET_NOT_CONNECTED', retryable: true });
     }
-    if (keepalive && sent && this.sentUnder[seq] === sent) {
+    // The id the message left under: what a named refusal of it carries.
+    if (sent) sent.tailId = ctx.gameTokenId.toString();
+    if (keepalive && sent && this.lastSentUnder(seq) === sent) {
       const place = { x: String(keepalive.chunk.x), y: String(keepalive.chunk.y), z: String(keepalive.chunk.z) };
       sent.at = this.now();
       sent.keepalive = { row, playerGameTokenId: ctx.gameTokenId.toString(), uuid: keepalive.uuid, chunk: place };
@@ -1532,7 +1776,7 @@ export class FleetSession {
     if (this.binding && type !== WireMessageType.CLIENT_CAPABILITIES) return false;
     const generation = this.generation;
     const seq = this.sequence();
-    const sent = this.sentUnder[seq];
+    const sent = this.lastSentUnder(seq);
     const datagram = await build(ctx, seq);
     if (datagram[0] !== type) {
       throw new CrowdyError({ message: `built a message of type ${datagram[0]} where ${type} was meant` });
@@ -1540,10 +1784,11 @@ export class FleetSession {
     if (!this.socket || generation !== this.generation) return false;
     beforeTransmit?.();
     const left = this.transmit(generation, datagram);
+    if (left && sent) sent.tailId = this.gameTokenId;
     if (left && type === WireMessageType.CLIENT_ACTOR_HEARTBEAT) {
       // The session's own keepalive names no actor: a refusal of it is a keepalive's, and
       // makes no report.
-      if (sent && this.sentUnder[seq] === sent) {
+      if (sent && this.lastSentUnder(seq) === sent) {
         sent.at = this.now();
         sent.keepalive = { row: null, playerGameTokenId: this.gameTokenId, uuid: '', chunk: { x: '0', y: '0', z: '0' } };
       }
@@ -1781,12 +2026,20 @@ export class FleetSession {
       case 'delivery':
         this.dispatch(message.notification, message.players);
         return;
+      case 'playerChanged':
+        this.onPlayerChanged(message.playerGameTokenId, message.what);
+        return;
       case 'notification':
         if (message.notification.__typename === 'GenericErrorResponse') {
           // A refusal of one send changes no state here, whatever its code. TOKEN_EXPIRED is
           // about the token of the player the send named, and FLEET_RELEASED follows it; the
           // signed word that the session's own token expired is COMMAND_SESSION_RELEASED.
-          this.dispatchError(message.notification, message.verified);
+          if (message.named) this.counters.namedRefusalsReceived += 1;
+          // The id of a named refusal is read only when the realtime server signed it. One
+          // that did not verify is handled as the three bytes it starts with: anyone who can
+          // reach the socket could have written any id after them.
+          if (message.named && message.verified) this.dispatchNamedError(message.notification, message.playerGameTokenId ?? null);
+          else this.dispatchError(message.notification, message.verified);
           return;
         }
         if (!message.verified) {
@@ -1986,11 +2239,93 @@ export class FleetSession {
     if (unauthorized) this.counters.unauthorizedReceived += 1;
     if (!verified) this.counters.unverifiedErrorsReceived += 1;
     const now = this.now();
-    const sent = this.sentUnder[notification.sequenceNumber & 0xff];
+    const sent = this.lastSentUnder(notification.sequenceNumber);
     const answered = sent?.keepalive && now - sent.at <= KEEPALIVE_ANSWER_WAIT_MS ? sent : null;
     if (answered && unauthorized) this.counters.keepalivesRefused += 1;
     this.call(() => this.handlers.genericError?.(notification, verified, answered !== null));
-    if (answered && unauthorized) this.keepaliveRefused(answered, notification.sequenceNumber & 0xff, verified, now);
+    if (answered && unauthorized) this.keepaliveRefused(answered, notification.sequenceNumber & 0xff, verified, now, false);
+  }
+
+  /**
+   * A VERIFIED refusal in its named form (realtime servers v0.52.0): it carries the game
+   * token id the refused message had in its tail, `player`, or null for a message of the
+   * session's own. The name replaces the guess a three-byte refusal needs: the refused
+   * message is one this session sent under that sequence number with that id, whatever else
+   * used the number. Like every refusal it changes no state of the session. It is reported
+   * for its player: a heartbeat refused `UNAUTHORIZED` makes or keeps the one not-present
+   * report, and anything else reaches `sendRefused`.
+   *
+   * Only a refusal inside a bundle the session verified comes here. An unverified one, of
+   * either length, goes to {@link dispatchError}, which reads no id.
+   */
+  private dispatchNamedError(notification: Notified<'genericError'>, player: string | null): void {
+    const unauthorized = (notification.errorCode as string) === 'UNAUTHORIZED';
+    this.counters.errorsReceived += 1;
+    if (unauthorized) this.counters.unauthorizedReceived += 1;
+    if (player === null) this.counters.ownSendsRefused += 1;
+    const now = this.now();
+    const sequence = notification.sequenceNumber & 0xff;
+    // What this session sent under the number with that id while a refusal could still come.
+    const tailId = player ?? this.gameTokenId;
+    const sends = this.sentUnder[sequence].filter(
+      (sent) => sent.tailId === tailId && now - sent.at <= KEEPALIVE_ANSWER_WAIT_MS,
+    );
+    const heartbeat = sends.length > 0 && sends.every((sent) => sent.keepalive !== null);
+    if (heartbeat && unauthorized) this.counters.keepalivesRefused += 1;
+    this.call(() => this.handlers.genericError?.(notification, true, heartbeat, player));
+    // The session's own refused message has no player to report.
+    if (player === null) return;
+    const row = this.rowOf(player);
+    if (heartbeat && unauthorized && row) {
+      // Told once for the player, the actor and the place, by notPresent. It needs to be
+      // one actor's heartbeat at one place; the name makes the rest certain.
+      const last = sends[sends.length - 1];
+      const one = sends.every(
+        (sent) =>
+          sent.keepalive?.row === row &&
+          sent.keepalive.uuid !== '' &&
+          sent.keepalive.uuid === last.keepalive?.uuid &&
+          sameChunk(sent.keepalive.chunk, (last.keepalive as NonNullable<SentUnder['keepalive']>).chunk),
+      );
+      if (one) {
+        this.keepaliveRefused(last, sequence, true, now, true);
+        return;
+      }
+    }
+    this.counters.sendRefusalsNamed += 1;
+    if (!row) this.counters.sendRefusalsNotCarried += 1;
+    const refused: FleetSendRefused = {
+      playerGameTokenId: player,
+      userId: row?.userId ?? null,
+      sequence,
+      code: notification.errorCode,
+      carried: row?.carried === true,
+      heartbeat,
+    };
+    this.call(() => this.handlers.sendRefused?.(refused));
+  }
+
+  /** `FLEET_PLAYER_CHANGED`: a hint for the game server. The session reads nothing again itself. */
+  private onPlayerChanged(id: string, what: number): void {
+    this.counters.playerNoticesReceived += 1;
+    const row = this.rowOf(id);
+    if (!row) {
+      // Not a player of this session's table: released here a moment ago, or never carried.
+      this.counters.playerNoticesIgnored += 1;
+      return;
+    }
+    const change: FleetPlayerChanged = {
+      playerGameTokenId: row.gameTokenId,
+      userId: row.userId,
+      what: {
+        groups: (what & FleetPlayerChange.GROUPS) !== 0,
+        contacts: (what & FleetPlayerChange.CONTACTS) !== 0,
+        comm: (what & FleetPlayerChange.COMM) !== 0,
+        appState: (what & FleetPlayerChange.APP_STATE) !== 0,
+        raw: what,
+      },
+    };
+    this.call(() => this.handlers.playerChanged?.(change));
   }
 
   // ----- Not-present reports ------------------------------------------------------------------
@@ -2008,7 +2343,7 @@ export class FleetSession {
   }
 
   /** That keepalive was refused `UNAUTHORIZED`: the report stands, or is made. */
-  private keepaliveRefused(sent: SentUnder, sequence: number, verified: boolean, now: number): void {
+  private keepaliveRefused(sent: SentUnder, sequence: number, verified: boolean, now: number, named: boolean): void {
     const keepalive = sent.keepalive;
     // A fleet session reports only what the realtime server signed, and only for a player's
     // actor: its own keepalive names none.
@@ -2022,8 +2357,9 @@ export class FleetSession {
     }
     if (standing) this.endReport(standing, 'moved');
     // The first report needs a sequence number that only this keepalive can have used in the
-    // last 3 seconds: the number is one byte shared by everything the session sends.
-    if (sent.previousAt !== null && now - sent.previousAt <= KEEPALIVE_ANSWER_WAIT_MS) return;
+    // last 3 seconds: the number is one byte shared by everything the session sends. A named
+    // refusal says whose message it answers, and its caller has checked that player's sends.
+    if (!named && sent.previousAt !== null && now - sent.previousAt <= KEEPALIVE_ANSWER_WAIT_MS) return;
     if (this.standing.size >= MAX_NOT_PRESENT_REPORTS) return;
     const report: ActorNotPresent = {
       uuid: keepalive.uuid,
@@ -2127,6 +2463,10 @@ export class FleetSession {
       /* the error handler's own failure has nowhere to go */
     }
   }
+}
+
+function emptySentUnder(): SentUnder[][] {
+  return Array.from({ length: 256 }, () => [] as SentUnder[]);
 }
 
 function sameChunk(a: { x: string; y: string; z: string }, b: { x: string; y: string; z: string }): boolean {

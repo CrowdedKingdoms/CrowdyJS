@@ -1,12 +1,16 @@
 import type { GraphQLClient } from '../client.js';
 import {
   CloseFleetSessionDocument,
+  FleetPlayerReadDocument,
   FleetSessionsDocument,
   OpenFleetSessionDocument,
+  PlayerChangesDocument,
   RefreshFleetSessionDocument,
   type CloseFleetSessionInput,
+  type FleetPlayerReadQuery,
   type FleetSessionFieldsFragment,
   type FleetSessionsQuery,
+  type PlayerChangesQuery,
   type RefreshFleetSessionInput,
 } from '../generated/graphql.js';
 import { assertOrganizationServer, assertOrganizationServerForOrgToken } from '../server-only.js';
@@ -34,10 +38,82 @@ export type FleetSessionAnswer = FleetSessionFieldsFragment;
  */
 export type FleetSessionListing = FleetSessionsQuery['fleetSessions'][number];
 
+/** The most player ids one {@link FleetSessionsAPI.playerChanges} call names. */
+export const PLAYER_CHANGES_MAX_USER_IDS = 1_000;
+
+/**
+ * What {@link FleetSessionsAPI.playerChanges} answers: `asOf`, the time to pass as `since`
+ * in the next call, and `players`, one entry for each player named that has a time to
+ * answer, in order of `userId`.
+ */
+export type PlayerChanges = PlayerChangesQuery['playerChanges'];
+
+/**
+ * One player's entry in {@link PlayerChanges}: the `userId` and when each thing a game
+ * server keeps about the player last changed in the app. A time is null until that thing
+ * first changes.
+ *
+ * | Time | What changed | Read it again with |
+ * |---|---|---|
+ * | `groupsChangedAt` | The player's teams and channels: memberships, bans, roles, and the teams and channels themselves | `myTeams`, `myChannels` |
+ * | `contactsChangedAt` | The player's contacts and blocks | `myContacts`, `myBlocks` |
+ * | `commChangedAt` | The player's communication settings | `myCommSettings` |
+ * | `appStateChangedAt` | The player's app state | `userAppState` |
+ *
+ * {@link FleetSessionsAPI.readPlayer} sends those reads as one request.
+ */
+export type PlayerChange = PlayerChanges['players'][number];
+
+/**
+ * Which of a player's things {@link FleetSessionsAPI.readPlayer} reads. The names are the
+ * ones a `playerChanged` notice of `FleetSession` uses, so a notice's `what` can be passed
+ * as it is: `groups` (teams and channels), `contacts` (contacts and blocks), `comm`
+ * (communication settings) and `appState`. Only a key that is `true` is read.
+ */
+export interface FleetPlayerReadSelection {
+  groups?: boolean;
+  contacts?: boolean;
+  comm?: boolean;
+  appState?: boolean;
+}
+
+type PlayerReadFields = FleetPlayerReadQuery;
+
+/**
+ * What {@link FleetSessionsAPI.readPlayer} read for one player, in one request. A key is
+ * present only for what was asked for: `teams` and `channels` (`groups`), `contacts` and
+ * `blocks` (`contacts`), `commSettings` (`comm`), and `appState` (`appState`; null when the
+ * player has none in the app).
+ */
+export interface FleetPlayerRead {
+  /** `myTeams`: the player's teams in the app, with roles and permissions. */
+  teams?: NonNullable<PlayerReadFields['myTeams']>;
+  /** `myChannels`: the player's channels in the app, with roles and permissions. */
+  channels?: NonNullable<PlayerReadFields['myChannels']>;
+  /** `myContacts`: the player's accepted contacts in the app. */
+  contacts?: NonNullable<PlayerReadFields['myContacts']>;
+  /** `myBlocks`: the players the player blocked in the app. */
+  blocks?: NonNullable<PlayerReadFields['myBlocks']>;
+  /** `myCommSettings`: the player's voice and video settings in the app. */
+  commSettings?: NonNullable<PlayerReadFields['myCommSettings']>;
+  /** `userAppState`: the player's state in the app, or null when there is none. */
+  appState?: NonNullable<PlayerReadFields['userAppState']> | null;
+}
+
+/**
+ * What was given where a token belongs, described and never shown: the value would
+ * otherwise be in the error's message, and messages are logged.
+ */
+function notAToken(token: unknown): string {
+  if (typeof token === 'string') return 'an empty string';
+  return token === null ? 'null' : `a value of type ${typeof token}`;
+}
+
 /**
  * Fleet sessions for an organization's own game servers, exposed as `client.fleetSessions`
  * (and `client.admin.fleetSessions`). Application API v2.89.0; {@link FleetSessionsAPI.list}
- * and an admin's {@link FleetSessionsAPI.close} need v2.95.0.
+ * and an admin's {@link FleetSessionsAPI.close} need v2.95.0, and
+ * {@link FleetSessionsAPI.playerChanges} v2.97.0.
  *
  * A fleet session is one realtime session a game server opens for itself, in which it
  * carries the players who are on it. A player still signs in once, when they join the game
@@ -218,5 +294,122 @@ export class FleetSessionsAPI {
       options.appId == null ? { orgId } : { orgId, appId: options.appId },
     );
     return data.fleetSessions;
+  }
+
+  /**
+   * When the things a game server keeps about its players last changed (`playerChanges`;
+   * 18.44.0, Application API v2.97.0): for up to {@link PLAYER_CHANGES_MAX_USER_IDS} players
+   * of one app, when each player's teams and channels, contacts and blocks, communication
+   * settings and app state last changed ({@link PlayerChange}).
+   *
+   * **Call it every few seconds for the players the server carries, with `since` set to the
+   * last answer's `asOf`.** When one of a player's times differs from the one you hold,
+   * read that thing again with the player's app token ({@link readPlayer} sends the reads
+   * as one request). Without `since` the answer is every named player that has a time:
+   * that is how a server starts, and a full check to run now and then.
+   *
+   * - **A player who is missing from the answer is one to keep as you have them:** nothing
+   *   changed since `since`, nothing has changed for the player in this app yet, or the id
+   *   is not a player of this app.
+   * - **A change can be answered more than once.** `asOf` is 30 seconds behind the read, so
+   *   that a change being saved during one call is in the next. Compare each time with the
+   *   one you hold, and read again only when it differs.
+   * - **The times are the database's clock.** Compare them with each other and with
+   *   `since`, never with your own clock.
+   *
+   * With `FleetSession` on realtime servers v0.52.0, a `playerChanged` notice says the same
+   * a moment after the change. A notice can be lost, so this call is the backstop behind
+   * it, and the one way to hear of a change on an older realtime server.
+   *
+   * Two callers: a game server, with an org token that holds the scope `fleet:session` and
+   * whose organization owns the app, or an admin of that organization with a session that
+   * holds `manage_players`. With a session as the bearer the call also runs in a page.
+   *
+   * @param input - `appId` (one of the organization's apps), `userIds` (the players' user
+   *   ids as decimal strings, `FleetCarryResult.userId`; a repeated id is asked about once)
+   *   and an optional `since` (ISO 8601: the last answer's `asOf`).
+   * @throws {RangeError} before any request, for more than
+   *   {@link PLAYER_CHANGES_MAX_USER_IDS} ids. The message names the count and no id.
+   * @throws {CrowdyGraphQLError} `FORBIDDEN` (the org token lacks `fleet:session`, or the
+   *   user does not hold `manage_players`) or `SCOPE_MISSING` (the app is not the token's
+   *   organization's, or is outside the token's app list).
+   * @throws {CrowdyHttpError} status 400 from an Application API before v2.97.0, which has
+   *   no such field: keep your periodic re-read of each player there.
+   */
+  async playerChanges(input: { appId: string; userIds: readonly string[]; since?: string | null }): Promise<PlayerChanges> {
+    assertOrganizationServerForOrgToken('fleetSessions.playerChanges', this.bearer());
+    const userIds = [...input.userIds];
+    if (userIds.length > PLAYER_CHANGES_MAX_USER_IDS) {
+      throw new RangeError(
+        `fleetSessions.playerChanges names at most ${PLAYER_CHANGES_MAX_USER_IDS} players a call, and was given ${userIds.length}`,
+      );
+    }
+    const data = await this.graphql.request(
+      PlayerChangesDocument,
+      input.since == null ? { appId: input.appId, userIds } : { appId: input.appId, userIds, since: input.since },
+    );
+    return data.playerChanges;
+  }
+
+  /**
+   * Read what a game server keeps about one player, as ONE request sent with that player's
+   * app token (18.44.0): the player's teams and channels (`myTeams`, `myChannels`), contacts
+   * and blocks (`myContacts`, `myBlocks`) and app state (`userAppState`), and on request
+   * the communication settings (`myCommSettings`). They are fields of one query, so one
+   * HTTP request carries them all. It needs no newer Application API than the single reads.
+   *
+   * Use it when a player joins, when {@link playerChanges} answers a time that differs from
+   * the one you hold, and on a `playerChanged` notice of `FleetSession`. Pass `what` to read
+   * only what changed; a notice's `what` can be passed as it is.
+   *
+   * **The request carries the player's token and not the client's own.** The client keeps
+   * its own bearer (the org token, on a game server), and nothing is stored. The player's
+   * token is the one `mintManagedPlayerToken` or `refreshAppToken` answered for this app.
+   * The Application API refuses any other kind of token for these reads.
+   *
+   * @param input - `appId`; `token`, the player's app token; and `what`, which things to
+   *   read ({@link FleetPlayerReadSelection}). Left out: teams and channels, contacts and
+   *   blocks, and app state. The communication settings are read only with `comm: true`.
+   * @param options - `signal`: abort the request from your own `AbortController`.
+   * @returns A {@link FleetPlayerRead} with a key for each thing read.
+   * @throws {RangeError} before any request, for a token that is not a non-empty string
+   *   (the message says what kind of value it was, never the value) and for a `what` that
+   *   selects nothing.
+   * @throws {CrowdyGraphQLError} as the single reads: `UNAUTHENTICATED` for a token that
+   *   expired or was revoked, `FORBIDDEN` for a player without access to the app.
+   */
+  async readPlayer(
+    input: { appId: string; token: string; what?: FleetPlayerReadSelection | null },
+    options: { signal?: AbortSignal } = {},
+  ): Promise<FleetPlayerRead> {
+    const { token } = input;
+    if (typeof token !== 'string' || token.length === 0) {
+      throw new RangeError(`fleetSessions.readPlayer takes the player's app token, and was given ${notAToken(token)}`);
+    }
+    const what = input.what ?? { groups: true, contacts: true, appState: true };
+    const groups = what.groups === true;
+    const contacts = what.contacts === true;
+    const comm = what.comm === true;
+    const appState = what.appState === true;
+    if (!groups && !contacts && !comm && !appState) {
+      throw new RangeError('fleetSessions.readPlayer was asked to read nothing: set groups, contacts, comm or appState');
+    }
+    const data = await this.graphql.request(
+      FleetPlayerReadDocument,
+      { appId: input.appId, groups, contacts, comm, appState },
+      { bearer: token, ...(options.signal ? { signal: options.signal } : {}) },
+    );
+    const read: FleetPlayerRead = {};
+    if (groups) {
+      read.teams = data.myTeams ?? [];
+      read.channels = data.myChannels ?? [];
+    }
+    if (contacts) {
+      read.contacts = data.myContacts ?? [];
+      read.blocks = data.myBlocks ?? [];
+    }
+    if (comm && data.myCommSettings) read.commSettings = data.myCommSettings;
+    if (appState) read.appState = data.userAppState ?? null;
+    return read;
   }
 }

@@ -1,0 +1,12 @@
+query PlayerChanges($appId: BigInt!, $userIds: [BigInt!]!, $since: DateTime) {
+  playerChanges(appId: $appId, userIds: $userIds, since: $since) {
+    asOf
+    players {
+      userId
+      groupsChangedAt
+      contactsChangedAt
+      commChangedAt
+      appStateChangedAt
+    }
+  }
+}

@@ -1,0 +1,343 @@
+{
+  "about": "Realtime servers v0.52.0: what a fleet session sends and is sent for the refusal that names its player (CLIENT_CAPABILITIES bit 4, FLEET_NAMED_REFUSAL, value 16; GENERIC_ERROR_MESSAGE, 3, in 3 or 11 bytes) and for the notice that something about a carried player changed (bit 5, FLEET_PLAYER_NOTICES, value 32; FLEET_PLAYER_CHANGED, 61), one datagram each, as hex. The cases under `capabilities`, `refusals` and `playerChanged` are the golden bytes of the servers' wire contract for v0.52.0: they were written by an encoder made from the layouts alone and are equal to what a running server sent. The cases under `rejected` are made from them by the rule each one states, and say what a reader counts and drops. Client SDKs (CrowdyJS, CrowdyCPP, CrowdyPy) test their codecs against a copy of this file: copy it byte for byte. Integers are little-endian. Ids are 64-bit and written as decimal strings because they can exceed JavaScript's safe integers. A signed message's HMAC is HMAC-SHA256(key = the fleet token's 64 octets, message = every byte before the HMAC, followed by the fleet token's 64 octets). A refusal has no HMAC of its own: it is verified only as a member of a MESSAGE_BUNDLE_SIGNED (30), `[30]{[u16 length][member]}...[32B HMAC]`, whose member length says which form it is. FLEET_PLAYER_CHANGED travels as FLEET_RELEASED (52) does: a member of a signed bundle with no HMAC of its own, or followed by its own HMAC. `what` is a bit set: 1 teams and channels, 2 contacts and blocks, 4 communication settings, 8 app state; a reader keeps the bits it does not know. A server before v0.52.0 ignores both capability bits, sends every refusal in three bytes and sends no notice.",
+  "inputs": {
+    "fleetToken": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+    "fleetGameTokenId": "7001",
+    "appId": "77",
+    "playerGameTokenId": "72623859790382856",
+    "playerGameTokenIdHex": "0x0102030405060708",
+    "refusalSequence": 9,
+    "refusalErrorCode": 7,
+    "what": 3
+  },
+  "capabilities": [
+    {
+      "name": "capabilities_bits_4_and_5",
+      "note": "CLIENT_CAPABILITIES (29) under the session's own id: chunk (0, 0, 0), distance 0, decay 0, the 32 uuid bytes all 0x30, the flags word, the HMAC, the game token id, the sequence. No control nonce: BOUND_CONTROL (2) is not set.",
+      "flags": 48,
+      "sequence": 1,
+      "uuidHex": "3030303030303030303030303030303030303030303030303030303030303030",
+      "bytes": 113,
+      "hex": "1d4d00000000000000000000000000000000000000000000000000000000000000000001303030303030303030303030303030303030303030303030303030303030303030000000e47eab6477560a096a50e6231b325c05ab134671eeeba7a26530d76fcd1736c8591b00000000000001"
+    },
+    {
+      "name": "capabilities_signed_own_state_and_bits_4_and_5",
+      "note": "The same with BUNDLE_SIGNED (1), FLEET_OWN_STATE (8) and both new bits.",
+      "flags": 57,
+      "sequence": 2,
+      "uuidHex": "3030303030303030303030303030303030303030303030303030303030303030",
+      "bytes": 113,
+      "hex": "1d4d0000000000000000000000000000000000000000000000000000000000000000000130303030303030303030303030303030303030303030303030303030303030303900000069aa427f27be527e2d23a056f1656b124e26a10f76a0765b19d5ac4ea03e4d41591b00000000000002"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "refusal_three_bytes",
+      "envelope": "alone",
+      "bytes": 3,
+      "hex": "030907",
+      "expect": {
+        "sequence": 9,
+        "errorCode": 7,
+        "errorName": "UNAUTHORIZED",
+        "named": false,
+        "playerGameTokenId": null,
+        "verified": false
+      }
+    },
+    {
+      "name": "refusal_named_player",
+      "envelope": "alone",
+      "bytes": 11,
+      "hex": "0309070807060504030201",
+      "expect": {
+        "sequence": 9,
+        "errorCode": 7,
+        "errorName": "UNAUTHORIZED",
+        "named": true,
+        "playerGameTokenId": "72623859790382856",
+        "verified": false
+      }
+    },
+    {
+      "name": "refusal_named_no_player",
+      "envelope": "alone",
+      "bytes": 11,
+      "hex": "0309070000000000000000",
+      "expect": {
+        "sequence": 9,
+        "errorCode": 7,
+        "errorName": "UNAUTHORIZED",
+        "named": true,
+        "playerGameTokenId": null,
+        "verified": false
+      }
+    },
+    {
+      "name": "refusal_three_bytes_in_signed_bundle",
+      "note": "Also what a v0.51.0 server sent for the same send, recorded off the wire: the form a session without the bit is held to.",
+      "envelope": "signedBundle",
+      "bytes": 38,
+      "hex": "1e03000309078e41ea50c416b3fd25e4584a50d42391d1a77f868d7e9febce22234628a3e012",
+      "expect": {
+        "sequence": 9,
+        "errorCode": 7,
+        "errorName": "UNAUTHORIZED",
+        "named": false,
+        "playerGameTokenId": null,
+        "verified": true
+      }
+    },
+    {
+      "name": "refusal_named_player_in_signed_bundle",
+      "envelope": "signedBundle",
+      "bytes": 46,
+      "hex": "1e0b00030907080706050403020165ad62e548c9bd809617a372d426b2d3bee5feb208bc21ee40ae6b8b1c1f1c9e",
+      "expect": {
+        "sequence": 9,
+        "errorCode": 7,
+        "errorName": "UNAUTHORIZED",
+        "named": true,
+        "playerGameTokenId": "72623859790382856",
+        "verified": true
+      }
+    },
+    {
+      "name": "refusal_named_no_player_in_signed_bundle",
+      "envelope": "signedBundle",
+      "bytes": 46,
+      "hex": "1e0b000309070000000000000000e56c7de5d59061e2b014fc3d19156fdeb646c914206bc7d63e45406bf5a5ae85",
+      "expect": {
+        "sequence": 9,
+        "errorCode": 7,
+        "errorName": "UNAUTHORIZED",
+        "named": true,
+        "playerGameTokenId": null,
+        "verified": true
+      }
+    }
+  ],
+  "playerChanged": [
+    {
+      "name": "player_changed",
+      "note": "The frame as a signed bundle's member carries it, with no envelope. Alone in a datagram it has no HMAC and is dropped (hmacFailures).",
+      "envelope": "frame",
+      "bytes": 10,
+      "hex": "3d080706050403020103",
+      "expect": {
+        "playerGameTokenId": "72623859790382856",
+        "what": 3,
+        "groups": true,
+        "contacts": true,
+        "comm": false,
+        "appState": false
+      }
+    },
+    {
+      "name": "player_changed_with_its_own_hmac",
+      "envelope": "ownHmac",
+      "bytes": 42,
+      "hex": "3d080706050403020103f4aa5dc7f24328489ab780c5783867bb6e7e87a936b52a331f4194c411b82812",
+      "expect": {
+        "playerGameTokenId": "72623859790382856",
+        "what": 3,
+        "groups": true,
+        "contacts": true,
+        "comm": false,
+        "appState": false
+      }
+    },
+    {
+      "name": "player_changed_in_signed_bundle",
+      "envelope": "signedBundle",
+      "bytes": 45,
+      "hex": "1e0a003d08070605040302010333bfee8c10d58b425ed533ed5a616b8a51fb329fea97b1bbc0f65cc9d35f3ce0",
+      "expect": {
+        "playerGameTokenId": "72623859790382856",
+        "what": 3,
+        "groups": true,
+        "contacts": true,
+        "comm": false,
+        "appState": false
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "name": "refusal_two_bytes",
+      "rule": "refusal_three_bytes without its last byte, alone",
+      "bytes": 2,
+      "hex": "0309",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    },
+    {
+      "name": "refusal_four_bytes",
+      "rule": "refusal_three_bytes and one byte more, alone",
+      "bytes": 4,
+      "hex": "03090708",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    },
+    {
+      "name": "refusal_ten_bytes",
+      "rule": "refusal_named_player without its last byte, alone",
+      "bytes": 10,
+      "hex": "03090708070605040302",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    },
+    {
+      "name": "refusal_twelve_bytes",
+      "rule": "refusal_named_player and one byte more, alone",
+      "bytes": 12,
+      "hex": "030907080706050403020100",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    },
+    {
+      "name": "refusal_four_bytes_in_signed_bundle",
+      "rule": "a signed bundle, its HMAC good, whose one member is refusal_three_bytes and one byte more",
+      "bytes": 39,
+      "hex": "1e040003090708bd5864476879d725aba5b0c03edb0f58171bb2200411afaa3b0b3d135aa594a8",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    },
+    {
+      "name": "refusal_ten_bytes_in_signed_bundle",
+      "rule": "a signed bundle, its HMAC good, whose one member is refusal_named_player without its last byte",
+      "bytes": 45,
+      "hex": "1e0a00030907080706050403027f9b73231e294271d83ec1eeb1abfe346dec97b421824c28370ceb6918229b68",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    },
+    {
+      "name": "refusal_named_player_in_signed_bundle_bad_hmac",
+      "rule": "refusal_named_player_in_signed_bundle with the lowest bit of its last byte flipped",
+      "bytes": 46,
+      "hex": "1e0b00030907080706050403020165ad62e548c9bd809617a372d426b2d3bee5feb208bc21ee40ae6b8b1c1f1c9f",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 1,
+        "malformed": 0
+      }
+    },
+    {
+      "name": "player_changed_alone_without_hmac",
+      "rule": "player_changed alone in its datagram: too short to hold an HMAC",
+      "bytes": 10,
+      "hex": "3d080706050403020103",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 1,
+        "malformed": 0
+      }
+    },
+    {
+      "name": "player_changed_with_its_own_hmac_bad_hmac",
+      "rule": "player_changed_with_its_own_hmac with the lowest bit of its last byte flipped",
+      "bytes": 42,
+      "hex": "3d080706050403020103f4aa5dc7f24328489ab780c5783867bb6e7e87a936b52a331f4194c411b82813",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 1,
+        "malformed": 0
+      }
+    },
+    {
+      "name": "player_changed_other_player_bad_hmac",
+      "rule": "player_changed_with_its_own_hmac with the lowest bit of the id's first byte flipped: another player under the first one's HMAC",
+      "bytes": 42,
+      "hex": "3d090706050403020103f4aa5dc7f24328489ab780c5783867bb6e7e87a936b52a331f4194c411b82812",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 1,
+        "malformed": 0
+      }
+    },
+    {
+      "name": "player_changed_in_signed_bundle_bad_hmac",
+      "rule": "player_changed_in_signed_bundle with the lowest bit of `what` flipped",
+      "bytes": 45,
+      "hex": "1e0a003d08070605040302010233bfee8c10d58b425ed533ed5a616b8a51fb329fea97b1bbc0f65cc9d35f3ce0",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 1,
+        "malformed": 0
+      }
+    },
+    {
+      "name": "player_changed_what_zero_in_signed_bundle",
+      "rule": "a signed bundle, its HMAC good, whose one member is player_changed with `what` 0",
+      "bytes": 45,
+      "hex": "1e0a003d0807060504030201000450199997ce9cddc8d126f533d786ab03a7eff8dcd5024159e46d1b62ba754c",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    },
+    {
+      "name": "player_changed_what_zero_with_its_own_hmac",
+      "rule": "player_changed with `what` 0, followed by its own good HMAC",
+      "bytes": 42,
+      "hex": "3d0807060504030201006882ecac63bfd63ae4547b47816e6f27978de377e616623b4251829af17c398b",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    },
+    {
+      "name": "player_changed_nine_bytes_in_signed_bundle",
+      "rule": "a signed bundle, its HMAC good, whose one member is player_changed without its last byte",
+      "bytes": 44,
+      "hex": "1e09003d080706050403020175008cb66a3cc939c3bad76ce47d7d4795bd5e281414bc3df5911e8a10b3d181",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    },
+    {
+      "name": "player_changed_eleven_bytes_in_signed_bundle",
+      "rule": "a signed bundle, its HMAC good, whose one member is player_changed and one byte more",
+      "bytes": 46,
+      "hex": "1e0b003d0807060504030201030046db9830c5884a485883d366203c144b5292be056a4b1bc1343ae731f45c1b0a",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    },
+    {
+      "name": "player_changed_eleven_bytes_with_its_own_hmac",
+      "rule": "player_changed and one byte more, followed by its own good HMAC",
+      "bytes": 43,
+      "hex": "3d08070605040302010300f5b22a83c0f32e096cb03295b521686269fa3e2b3a6f4cc108ae9f86f5f3ad51",
+      "expect": {
+        "messages": 0,
+        "hmacFailures": 0,
+        "malformed": 1
+      }
+    }
+  ]
+}

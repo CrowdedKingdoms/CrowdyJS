@@ -72,7 +72,7 @@ test('client exposes the full management + game sub-client surface', async () =>
   // Fleet sessions: the calls an organization's game server makes with its org token, and
   // the list of open sessions (18.42.0), which an admin's session reads too.
   // The realtime session itself is the Node entry point, `@crowdedkingdoms/crowdyjs/fleet`.
-  assertMethods(client.fleetSessions, 'fleetSessions', ['open', 'refresh', 'close', 'list']);
+  assertMethods(client.fleetSessions, 'fleetSessions', ['open', 'refresh', 'close', 'list', 'playerChanges', 'readPlayer']);
   // Recorded voxel edits counted and removed (18.42.0, Application API v2.95.0).
   assertMethods(client.voxels, 'voxels', ['list', 'listByDistance', 'update', 'history', 'rollback', 'count', 'delete', 'deleteUntilComplete']);
   assert.equal(client.admin.fleetSessions, client.fleetSessions, 'admin.fleetSessions aliases client.fleetSessions');
@@ -127,7 +127,7 @@ test('client exposes the full management + game sub-client surface', async () =>
   assert.equal(client.admin.payments.all, undefined);
   // Dedicated environments retired with the v13 unified API.
   assert.equal('environments' in client, false, 'client.environments was removed in v13');
-  assertMethods(client.usage, 'usage', ['appGraphqlOperations', 'appSummary', 'playerPulse']);
+  assertMethods(client.usage, 'usage', ['appGraphqlOperations', 'orgTokenOperations', 'appSummary', 'playerPulse']);
   assertMethods(client.sharedEnvironment, 'sharedEnvironment', ['plans', 'freeAppQuota', 'appRuntimeState', 'publishApp', 'setSpendCaps', 'setAutoBilling']);
 
   // The player WASM policies went with player compute; the wallet stays.
