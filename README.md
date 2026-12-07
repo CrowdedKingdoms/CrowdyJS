@@ -36,6 +36,7 @@ so it needs that Application API or newer; promote the Application API before th
 
 | CrowdyJS | Needs the Application API (ck-api) |
 | --- | --- |
+| 18.45.0 | as 18.44.1 for every call 18.44.1 had: a sign-in that is given no `queueTicket` sends what 18.44.1 sent. v2.99.0 or later for `portal.signInQueue` and for a sign-in that sends a `queueTicket` (only v2.99.0 or later hands one out) |
 | 18.44.1 | as 18.44.0. Its `schema.gql` and schema types are the Application API's at v2.100.0, where 18.44.0 carried v2.97.0's; no call was added or changed |
 | 18.44.0 | as 18.43.0 for every call 18.43.0 had that a game or a game server makes at run time, `voxels.listByDistance` included: it asks for `completeThrough` and, against an API before v2.97.0, asks again once without it and answers `completeThrough: null`. v2.97.0 or later for the new calls (`fleetSessions.playerChanges`, `usage.orgTokenOperations`) and for four developer calls that now select a v2.97.0 field: `voxels.count` (`newestCreatedAt`), `usage.appGraphqlOperations` (`calls`, `to`), `exec.instances` (the filter and the held-back fields), and `exec.status` (`heldBack`). Against v2.96.0 each of those six fails with HTTP 400 before anything runs. `fleetSessions.readPlayer` needs what the single reads need. See [What 18.44.0 needs](#what-18440-needs). |
 | 18.43.0 | v2.96.0 or later: every call that answers an app token selects `playerPass` (`portal.mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, `signInWithMinecraft`), and `portal.playerPass`, `exec.callAsPolicy`, and `exec.setCallAsPolicy` are new. Through 18.42.0 those token calls needed v2.90.0. `ExecConnection.vouch` needs hub servers on ck-exec 0.27.0. Every other call needs what 18.42.0 needs |
@@ -411,6 +412,119 @@ in one call, with the authorization `delete` takes. Its answer counts `deleted`,
 and `held`, and lists each external id with its outcome: `DELETED`, `NOT_FOUND`, or
 `LEGAL_HOLD`. A held player is kept and does not fail the call, so read the outcomes. `organizations.revokeToken(id, { endSessions: true })`
 also ends the sessions a token signed in.
+
+### The sign-in line: a place and a wait when many players arrive at once
+
+When more players sign in than the platform can take at that moment, a managed player's
+sign-in is refused `PLATFORM_BUSY` with a place in a line, an estimated wait, and a ticket
+(18.45.0, Application API v2.99.0). The sign-in is let in when its turn comes. Three
+sign-ins stand in the line: `portal.exchangeManagedPlayerAssertion`,
+`portal.signInWithMinecraft`, and the `mintManagedPlayerToken` request your own server
+sends. Crowded Kingdoms switches the line on or off for a whole environment. While it is
+off no place arrives, and everything below still works.
+
+**Read the refusal** with `signInQueueOf(err)`. It answers `null` for any other error, and
+otherwise:
+
+| Field | Meaning |
+| --- | --- |
+| `ticket` | Send it as `queueTicket` with the next try of the same sign-in. A string of 1 to 512 characters; a refusal whose ticket is anything else reads as `null` |
+| `place` | How many sign-ins are ahead |
+| `estimatedWaitMs` | The wait until its turn, estimated when the refusal was made |
+| `line` | Which line holds the sign-in: `TIER` (the platform is admitting sign-ins as fast as it can), `ORGANIZATION` (your organization is at its own sign-ins a minute), `MOJANG` (Minecraft's own sign-in service is slow), or `null` when the Application API does not say. Always a short upper-case word or `null` |
+| `retryAfterMs` | When to try again; wait `retryWaitMs` of it, and at least 200 ms |
+| `newChallenge` | `signInWithMinecraft` only: `true` when the next try needs a new server id |
+
+**Let the SDK wait** with `waitInSignInLine`. You give it a function that makes one try of
+your sign-in. It tries, tells you the place, waits the time the platform asked, and tries
+again with the ticket, until the player is in:
+
+```ts
+import { waitInSignInLine } from '@crowdedkingdoms/crowdyjs';
+
+const access = await waitInSignInLine(
+  ({ queueTicket, signal }) =>
+    game.portal.exchangeManagedPlayerAssertion({ appId, assertion, queueTicket, signal }),
+  {
+    onPlace: ({ place, estimatedWaitMs, line }) => showWait(place, estimatedWaitMs, line),
+    signal: leftTheScreen.signal, // stops the wait
+    maxWaitMs: 5 * 60_000,        // default: ten minutes
+  },
+);
+```
+
+- **How long it waits on one answer:** what the platform asked, never less than 200 ms
+  (`SIGN_IN_LINE_MIN_WAIT_MS`) and never more than 30 seconds. The platform's longest hints
+  are about 33 seconds, so a try can come back up to 3 seconds before the platform asked.
+  That try is told to wait again and keeps its place.
+- **Pass `signal` on to your sign-in.** Each try is handed one that ends when yours aborts
+  and when `maxWaitMs` has passed, so a request in flight does not outlast the wait.
+- `onPlace` receives `place: null` when the platform is busy and named no place (a line that
+  is full, or the line switched off). The helper waits on that answer too. It may be an
+  `async` function: the helper waits for it, and an error it throws stops the wait and is
+  thrown to you.
+- Any other refusal is thrown at once, as it is: `ASSERTION_REJECTED`, `RATE_LIMITED`, the
+  player gate's refusals. Waiting does not help those.
+- When `maxWaitMs` would be passed it throws the last busy refusal, so `signInQueueOf` still
+  reads the place. When `signal` aborts it throws the signal's reason.
+- A sign-in that is told to wait has not spent its assertion: send the same one again while
+  it lasts. An assertion lives at most 300 seconds, so for a longer wait your function asks
+  your sign-in service for a new one.
+
+A Minecraft sign-in asks for a new server id only when it is told to:
+
+```ts
+let challenge;
+const access = await waitInSignInLine(async ({ queueTicket, newChallenge, signal }) => {
+  if (newChallenge) {
+    challenge = await game.portal.minecraftChallenge(appId);
+    await joinThroughMojang(challenge.serverId); // the Minecraft client's own session join
+  }
+  return game.portal.signInWithMinecraft({ ...player, serverId: challenge.serverId, queueTicket, signal });
+}, { onPlace });
+```
+
+**A game server that holds many waiting players** reads all their places with one call.
+`portal.signInQueue(tickets)` takes up to 1,000 tickets (`SIGN_IN_QUEUE_MAX_TICKETS`) and
+answers `{ place, estimatedWaitMs, ready, expired }` for each, in the order asked. It tries
+no sign-in, needs no credential, and costs the platform far less than a sign-in:
+
+```ts
+// Once a second, for every player your server keeps waiting.
+const asked = [...waiting];                               // players come and go while the call is away
+const places = await client.portal.signInQueue(asked.map((player) => player.queueTicket));
+places.forEach((at, i) => {
+  const player = asked[i];
+  if (at.ready) signIn(player, player.queueTicket);      // its turn has come: try now, with the ticket
+  else if (at.expired) signIn(player, undefined);        // no ticket, or one no longer good: try without it
+  else tell(player, at.place, at.estimatedWaitMs);
+});
+```
+
+Take each player's first ticket from `signInQueueOf` on the error your server's own mint
+raised, and replace it with the ticket of each later refusal.
+
+- **Keep the list you asked with**, as `asked` above. The answer has one place for each
+  entry of that list, in its order.
+- **A player with no ticket is safe in the list.** An entry that cannot be a ticket
+  (`undefined`, an empty string, a string over 512 characters) is answered `expired` without
+  being sent, and the rest are sent in their order. A string the platform does not know
+  answers `expired` too.
+- **The answer is checked.** A list of another length, or an entry that is not a place, is
+  refused whole with a `CrowdyProtocolError`: no place is given to the wrong player.
+- Reads are counted by network address, in tickets. An address that reads far more than
+  once a second is refused `RATE_LIMITED` with `retryAfterMs`. Send only tickets the
+  platform handed your own sign-ins: a string it did not hand out counts for far more.
+
+A try without its ticket keeps its place, so a client that sends none is served in its turn
+as well. The ticket lets the platform skip work, and `signInQueue` needs it.
+
+**An Application API without the line** (one before v2.99.0) has no `queueTicket` field
+and refuses a sign-in that carries one. The SDK then sends that sign-in once more without
+the ticket and gives you the second answer. The first refusal repeats the request, the
+assertion or the joined server id included, so the SDK drops it: it is never thrown or
+logged. Only an environment taken back to an older release while clients hold tickets
+meets this.
 
 ### Token refresh during gameplay
 
@@ -2611,6 +2725,8 @@ before entering the world. For org-managed players: `assertionRejectedOf(err)`
 For an organization's game servers: `orgTokenRequiredOf(err)` (`ORG_TOKEN_REQUIRED`),
 `fleetSessionLimitOf(err)` (`FLEET_SESSION_LIMIT`), `fleetSessionNotFoundOf(err)` (`NOT_FOUND`
 on a fleet session's refresh), and `platformBusyOf(err)` (`PLATFORM_BUSY`, with `retryAfterMs`).
+A managed player's sign-in that must wait in [the sign-in line](#the-sign-in-line-a-place-and-a-wait-when-many-players-arrive-at-once)
+is a `PLATFORM_BUSY` too: `signInQueueOf(err)` (18.45.0) reads its place, wait and ticket.
 The platform's `retryAfterMs` runs from 200 ms to 10 seconds. `retryWaitMs(retryAfterMs)`
 (18.41.0) is the wait to make on it: 0 for a hint of 0 or below, and 30 seconds
 (`MAX_RETRY_AFTER_WAIT_MS`) at most. The SDK's own waits on a server's hint go through it.
