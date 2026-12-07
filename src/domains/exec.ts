@@ -5,11 +5,14 @@ import { isSameEstate } from '../binary-relay.js';
 import type { GraphQLClient } from '../client.js';
 import { CROWDY_DEFAULT_HTTP_ORIGIN } from '../default-origin.js';
 import { droppedReadWaitMs, isDroppedRead } from '../dropped-read.js';
+import { shown, withoutConnectToken } from '../credential-text.js';
 import { CrowdyError, CrowdyProtocolError, retryWaitMs } from '../errors.js';
+import { SOCKET_WENT_ELSEWHERE, socketWentElsewhere } from '../no-redirect.js';
 import {
   ExecActivateVersionDocument,
   ExecAppStatusDocument,
   type ExecAppStatusFieldsFragment,
+  type ExecAppStatusQuery,
   ExecBuildDocument,
   type ExecBuildFieldsFragment,
   ExecBuildStatusDocument,
@@ -140,6 +143,13 @@ export const EXEC_PASS_REQUIRED = 'PASS_REQUIRED';
 export const EXEC_PASS_INVALID = 'PASS_INVALID';
 /** The most bytes a pass may have in a vouch frame: a host does not read a longer one, and ends the session. */
 export const EXEC_PASS_MAX_BYTES = 2_048;
+/**
+ * How an `Unavailable` reply starts when the hub called did not start because its own code
+ * failed its start (ck-exec 0.28.0): its `spawn` or `load` returned an error, trapped, ran
+ * out of fuel or time, or its module could not be loaded. The reason follows the colon, and
+ * may change: match the code.
+ */
+export const EXEC_START_FAILED = 'START_FAILED';
 
 /**
  * A call, subscription or connection that ck-exec refused or could not complete.
@@ -155,6 +165,11 @@ export const EXEC_PASS_MAX_BYTES = 2_048;
  * of the message: `passRequired` (a call-as for a player whose pass the server has not
  * shown, in an app that requires one: vouch for the player, then call again) and
  * `passInvalid` (a vouch whose pass the gateway did not take: get the player's current pass).
+ *
+ * One `Unavailable` is the app's own and is not worth calling again at once (ck-exec
+ * 0.28.0): `startFailed`, a hub whose start failed in its own code and that the platform is
+ * holding back. Every other `Unavailable` is the platform's (a hub being placed, an app at
+ * its limit, no host, a connection that closed) and is worth calling again shortly.
  */
 export class CrowdyExecError extends CrowdyError {
   readonly status: ExecStatus;
@@ -177,12 +192,28 @@ export class CrowdyExecError extends CrowdyError {
    * a vouch showed (expired, for another player, app or organization, or not a pass).
    */
   readonly passInvalid: boolean;
+  /**
+   * `Unavailable` with a message that starts `START_FAILED: ` (ck-exec 0.28.0): the hub
+   * called did not start because its own start failed, in the app's code or its saved
+   * state, and the platform is holding it back. **Calling again at once does not help:** no
+   * start is tried before the hold ends, and each failed start doubles the hold, from 5
+   * seconds up to an hour by default. It starts again once its code or its saved state lets
+   * it: deploying a version that changes the node type, or `exec.restartType`, ends the hold
+   * at once. `exec.status(appId).heldBack` and `exec.instances(appId, { heldBack: true })`
+   * say which hubs are held back, why, and when each is tried next (`nextStartAt`).
+   *
+   * The message after the code says why, and may change. `retryable` stays true, as for
+   * every `Unavailable`: a later call can succeed once the hub starts. The SDK itself
+   * never sends a call again for this refusal.
+   */
+  readonly startFailed: boolean;
 
   constructor(status: ExecStatus, message: string, cause?: unknown) {
     super({ message: `${status}: ${message}`, cause });
     this.status = status;
     this.passRequired = status === 'Denied' && message.startsWith(`${EXEC_PASS_REQUIRED}: `);
     this.passInvalid = status === 'Denied' && message.startsWith(`${EXEC_PASS_INVALID}: `);
+    this.startFailed = status === 'Unavailable' && message.startsWith(`${EXEC_START_FAILED}: `);
     this.retryable = RETRYABLE.has(status);
     this.rateLimited =
       status === 'RateLimited' || (status === 'Busy' && message.startsWith('rate limited'));
@@ -594,35 +625,61 @@ export function execGatewayRefusal(gameApiUrl: string, gatewayUrl: string): stri
 export const EXEC_CLOSE_ACCESS_ENDED = 4403;
 
 /**
+ * A close reason as an error or a listener may hold it: the gateway's words with every copy
+ * of the connect token taken out, however it was written, and whatever follows `token=`.
+ * A gateway or a proxy that quotes the connect URL in its reason would otherwise hand the
+ * token to whatever logs the error. A reason that holds neither is returned as it is.
+ */
+function closeReason(reason: string | undefined, token: string | null | undefined): string {
+  if (!reason) return '';
+  return withoutConnectToken(reason, token);
+}
+
+/**
  * A gateway's close as an error. 4401 is how a gateway before ck-exec 0.10.0 refused a token:
  * it upgraded, then closed, so a call already in flight learns of it here. 4403 is access
- * ending, also `Denied`.
+ * ending, also `Denied`. `token` is the connection's connect token, which the reason is
+ * shown without.
  */
-function closedError(ev: { code: number; reason?: string }): CrowdyExecError {
+function closedError(ev: { code: number; reason?: string }, token: string | null | undefined): CrowdyExecError {
+  const reason = closeReason(ev.reason, token);
   return new CrowdyExecError(
     ev.code === 4401 || ev.code === EXEC_CLOSE_ACCESS_ENDED ? 'Denied' : 'Unavailable',
-    `the gateway closed the connection (${ev.code}${ev.reason ? `: ${ev.reason}` : ''})`,
+    `the gateway closed the connection (${ev.code}${reason ? `: ${reason}` : ''})`,
   );
 }
 
 /**
- * What a socket's error event says, as a cause an error may keep: its message as an `Error`,
- * with the connect token and anything from `?token=` on taken out, cut at 200 characters. Never
- * the event: its target is the socket, and the socket's URL holds the token. `undefined` when
- * the event says nothing.
+ * What a socket's error says, as a cause an error may keep: its message as an `Error`, with
+ * the connect token taken out in every form a URL carries it in and anything from `token=`
+ * on (`credential-text.ts`), cut at 200 characters. Never the event or the exception itself:
+ * an event's target is the socket, whose URL holds the token, and a socket library's
+ * exception can quote that URL. `undefined` when it says nothing.
  */
-function socketFailureText(ev: unknown, token: string): Error | undefined {
+function socketFailureText(ev: unknown, token: string | null | undefined): Error | undefined {
   const said = (ev as { message?: unknown; error?: { message?: unknown } } | null) ?? {};
   const raw = typeof said.message === 'string' && said.message ? said.message : said.error?.message;
   if (typeof raw !== 'string' || !raw) return undefined;
-  let text = raw;
-  if (token) text = text.split(token).join('<token>');
-  if (token) text = text.split(encodeURIComponent(token)).join('<token>');
-  text = text.replace(/([?&]token=)[^\s'"&#]*/gi, '$1<token>');
-  return new Error(text.replace(/\s+/g, ' ').trim().slice(0, 200));
+  return new Error(shown(raw, token, 200));
+}
+
+/**
+ * A failed send's exception, as an error's cause may keep it: the exception itself when its
+ * text holds no connect token and no `token=`, and otherwise its words with them taken out.
+ */
+function sendFailureCause(failure: unknown, token: string | null | undefined): unknown {
+  const text = failure instanceof Error ? failure.message : typeof failure === 'string' ? failure : '';
+  if (!text || withoutConnectToken(text, token) === text) return failure;
+  return new Error(shown(text, token, 200));
 }
 
 const REFUSAL_REASON_MAX_CHARS = 500;
+/**
+ * How much of a refused upgrade's body is read before it is scrubbed and cut to
+ * REFUSAL_REASON_MAX_CHARS: enough that a connect token which starts inside the part that is
+ * shown is whole when the scrub looks for it. Cutting first showed a token in part.
+ */
+const REFUSAL_BODY_READ_MAX_CHARS = REFUSAL_REASON_MAX_CHARS + 4_096;
 const REFUSAL_BODY_WAIT_MS = 1_000;
 
 /** The answer to a refused upgrade, as Node's `ws` package hands it to `unexpected-response`. */
@@ -640,7 +697,11 @@ interface UpgradeAnswer {
  * WebSocket exists. Only Node's `ws` package can read that answer; a browser's WebSocket, and
  * Node's built-in one, see a failed connection and nothing else.
  */
-function onUpgradeRefused(ws: WebSocket, refused: (status: number, reason: string) => void): void {
+function onUpgradeRefused(
+  ws: WebSocket,
+  token: string,
+  refused: (status: number, reason: string) => void,
+): void {
   const node = ws as unknown as {
     on?: (event: 'unexpected-response', listener: (req: unknown, res: UpgradeAnswer) => void) => void;
     terminate?: () => void;
@@ -653,7 +714,9 @@ function onUpgradeRefused(ws: WebSocket, refused: (status: number, reason: strin
       if (done) return;
       done = true;
       clearTimeout(timer);
-      refused(res.statusCode ?? 0, body.replace(/\s+/g, ' ').trim().slice(0, REFUSAL_REASON_MAX_CHARS));
+      // Scrubbed, then cut: the body is the gateway's or a proxy's, and either can quote the
+      // connect URL it refused.
+      refused(res.statusCode ?? 0, shown(body, token, REFUSAL_REASON_MAX_CHARS));
       // With a listener, `ws` leaves the handshake to it: end it, which also closes the socket.
       node.terminate?.();
     };
@@ -661,7 +724,7 @@ function onUpgradeRefused(ws: WebSocket, refused: (status: number, reason: strin
     res.setEncoding?.('utf8');
     res.on('data', (chunk) => {
       body += chunk;
-      if (body.length > REFUSAL_REASON_MAX_CHARS) finish();
+      if (body.length > REFUSAL_BODY_READ_MAX_CHARS) finish();
     });
     res.on('end', finish);
     res.on('error', finish);
@@ -754,6 +817,26 @@ export class ExecConnection {
     return this.server;
   }
 
+  /**
+   * What a log line or `JSON.stringify` shows of a connection: its host, whether it is a
+   * server's, whether it is open, and how many topics it subscribes to. Never the endpoint
+   * (it holds the connect token) or the socket (its URL ends in that token).
+   */
+  toJSON(): Record<string, unknown> {
+    return {
+      host: this.host,
+      server: this.server,
+      open: this.ws !== null && !this.closed,
+      closed: this.closed,
+      subscriptions: this.subs.size,
+    };
+  }
+
+  /** @internal Node's `console.log` and `util.inspect` show {@link toJSON}, never the token. */
+  [Symbol.for('nodejs.util.inspect.custom')](): string {
+    return `ExecConnection ${JSON.stringify(this.toJSON())}`;
+  }
+
   /** The execution host this connection is on. */
   get host(): string {
     return this.endpoint?.host ?? '';
@@ -808,7 +891,7 @@ export class ExecConnection {
           /* already closed */
         }
       }, OPEN_TIMEOUT_MS);
-      onUpgradeRefused(ws, (status, reason) => {
+      onUpgradeRefused(ws, endpoint.token, (status, reason) => {
         clearTimeout(timer);
         reject(
           new CrowdyExecError(
@@ -819,6 +902,18 @@ export class ExecConnection {
       });
       ws.onopen = () => {
         clearTimeout(timer);
+        // Nothing is sent on a socket that opened somewhere else than it was asked to: the
+        // frames that follow carry calls, and for a server a player's pass (no-redirect.ts).
+        if (socketWentElsewhere(ws, url)) {
+          ws.onclose = null;
+          try {
+            ws.close();
+          } catch {
+            /* already closed */
+          }
+          reject(new CrowdyExecError('Unavailable', SOCKET_WENT_ELSEWHERE));
+          return;
+        }
         resolve();
       };
       ws.onerror = (ev: Event) => {
@@ -835,7 +930,7 @@ export class ExecConnection {
       };
       ws.onclose = (ev: CloseEvent) => {
         clearTimeout(timer);
-        reject(closedError(ev));
+        reject(closedError(ev, endpoint.token));
       };
     });
     this.ws = ws;
@@ -843,7 +938,7 @@ export class ExecConnection {
     this.backoffMs = 250;
     ws.onmessage = (ev: MessageEvent) => this.onMessage(ev.data);
     ws.onerror = () => {};
-    ws.onclose = (ev: CloseEvent) => this.onClosed(ws, ev);
+    ws.onclose = (ev: CloseEvent) => this.onClosed(ws, ev, endpoint.token);
   }
 
   private onMessage(data: unknown): void {
@@ -899,11 +994,13 @@ export class ExecConnection {
     }
   }
 
-  private onClosed(ws: WebSocket, ev?: CloseEvent): void {
+  private onClosed(ws: WebSocket, ev?: CloseEvent, token?: string): void {
     const ended = ev?.code === EXEC_CLOSE_ACCESS_ENDED;
+    // `token` is the connect token of the socket that closed: what its close says is shown
+    // without it.
     this.rejectPending(
       ws,
-      ev && (ev.code === 4401 || ended) ? closedError(ev) : 'the connection to the execution host closed',
+      ev && (ev.code === 4401 || ended) ? closedError(ev, token) : 'the connection to the execution host closed',
     );
     if (this.ws !== ws) return;
     this.ws = null;
@@ -913,7 +1010,8 @@ export class ExecConnection {
       this.closed = true;
       for (const l of this.accessEndedListeners) {
         try {
-          l(ev?.reason ?? '');
+          // The reason as the gateway gave it, without the connect token: a listener logs it.
+          l(closeReason(ev?.reason, token));
         } catch {
           /* a listener's exception is its own */
         }
@@ -994,7 +1092,15 @@ export class ExecConnection {
       } catch (e) {
         this.pending.delete(rid);
         clearTimeout(timer);
-        reject(new CrowdyExecError('Unavailable', 'sending to the execution host failed', e));
+        // The socket's exception as it is, unless its text holds the connect token: then
+        // its words without the token, since a socket library can quote the connect URL.
+        reject(
+          new CrowdyExecError(
+            'Unavailable',
+            'sending to the execution host failed',
+            sendFailureCause(e, this.endpoint?.token),
+          ),
+        );
       }
     });
   }
@@ -1027,7 +1133,10 @@ export class ExecConnection {
 
   /**
    * Sends a frame and returns its reply, whatever its status, trying once more on a fresh
-   * connection after a closed connection or a `Moved` reply.
+   * connection after a closed connection or a `Moved` reply. Only a frame that got no reply
+   * (the connection closed, could not be opened or could not be sent on) is sent again. A
+   * REPLY with status `Unavailable` is returned as it is and never sent again here, a
+   * hub's failed start (`START_FAILED: `) among them.
    */
   private async replyTo(frame: ExecClientFrame, options: { timeoutMs?: number }): Promise<Reply> {
     const recovers = this.options.reconnect !== false;
@@ -1035,7 +1144,9 @@ export class ExecConnection {
     try {
       reply = await this.request(frame, options.timeoutMs);
     } catch (e) {
-      if (!recovers || !(e instanceof CrowdyExecError) || e.status !== 'Unavailable') throw e;
+      // `startFailed` is a reply's and no thrown error carries it today. The check keeps the
+      // rule in one place: whatever says a hub's start failed is not answered by sending again.
+      if (!recovers || !(e instanceof CrowdyExecError) || e.status !== 'Unavailable' || e.startFailed) throw e;
       reply = await this.request(frame, options.timeoutMs);
     }
     if (recovers && execStatus(reply.status) === 'Moved') {
@@ -1366,9 +1477,15 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 /**
- * One guest log line (`ctx.log`); `level` is 0 error, 1 warn, 2 info, 3 debug. `flow` is the
- * call it was written in (32 lowercase hex digits, shared by everything that call caused, on
- * any host), or null outside a call; pass it as {@link ExecLogsOptions.flow} to follow it.
+ * One log line of an app's instances: a line its code logged (`ctx.log`), or one the
+ * platform wrote about an instance (ck-exec 0.28.0: an error line starting `START_FAILED: `
+ * when an instance's start fails in the app's own code, at the first failure and then at
+ * most once an hour; an info line when it starts again; an error line for a crash loop; a
+ * warning when a start or a snapshot used three quarters or more of its fuel). A platform
+ * line carries the instance's node type and key and no flow. `level` is 0 error, 1 warn,
+ * 2 info, 3 debug. `flow` is the call it was written in (32 lowercase hex digits, shared by
+ * everything that call caused, on any host), or null outside a call; pass it as
+ * {@link ExecLogsOptions.flow} to follow it.
  */
 export type ExecLogLine = Omit<ExecLogsQuery['execLogs'][number], '__typename'>;
 /**
@@ -1376,8 +1493,42 @@ export type ExecLogLine = Omit<ExecLogsQuery['execLogs'][number], '__typename'>;
  * the app's active version: a deploy or a rollback dropped the type and stopped the instance,
  * which keeps its saved state for a version that deploys the type again. It is null from a
  * manager older than ck-exec 0.19.
+ *
+ * **Held back (18.44.0, Application API v2.97.0, ck-exec 0.28.0).** `heldBack` is why the
+ * platform is holding the instance back, or null when it is not: its start failed, or it
+ * crashed five times in a minute. A reason that starts `START_FAILED: ` is a start that
+ * failed in the app's own code or saved state; its callers are answered `Unavailable` with
+ * that reason ({@link CrowdyExecError.startFailed}). With it:
+ *
+ * - `heldBackSince`: since when it has been failing.
+ * - `startFailures`: how many starts of it failed in a row in the app's own code; 0 for an
+ *   instance that starts.
+ * - `nextStartAt`: the earliest time its next start is tried, when something next asks for
+ *   it. A deploy that changes the node type, or {@link ExecAPI.restartType}, ends the wait.
+ * - `erasuresWaiting`: how many deleted players' erasures wait on it. They stay open until
+ *   it starts.
+ *
+ * **What a start and a snapshot cost.** `lastStartFuel` is the fuel its last start used,
+ * and `lastStartFuelLimit` the fuel that start was given: a start that needs more than it
+ * is given fails. `lastSnapshotFuel` is the fuel its last stored snapshot took, which has
+ * `fuelPerCall` to spend, and `lastSnapshotBytes` the size of the snapshot its next start
+ * loads. Each of these fields is null from a manager older than ck-exec 0.28, and the fuel
+ * figures are null until the instance has started, or stored a snapshot, since the
+ * execution manager last changed leader.
  */
 export type ExecInstance = Omit<ExecInstancesQuery['execInstances'][number], '__typename'>;
+/** Which instances {@link ExecAPI.instances} lists. Left out: every instance of the app. */
+export interface ExecInstancesFilter {
+  /** `true`: only the instances the platform is holding back. `false`: only those it is not. */
+  heldBack?: boolean | null;
+  /** Only instances of this node type: a type of the manifest, or a mod as `mod:<name>`. */
+  nodeType?: string | null;
+  /**
+   * Only instances with this key (at most 256 characters); with `nodeType`, the one
+   * instance at that address. The root hub's key is the empty string.
+   */
+  key?: string | null;
+}
 /** A node type in a deployed manifest, as {@link ExecVersion.manifest} shows it. */
 export interface ExecManifestType {
   kind: 'hub' | 'spoke';
@@ -1410,8 +1561,27 @@ export type ExecVersion = Omit<ExecVersionsQuery['execVersions'][number], '__typ
  * when none was timed.
  */
 export type ExecEndpointStat = Omit<ExecEndpointStatsQuery['execEndpointStats'][number], '__typename'>;
-/** An app's active version, kill switches and budget pause. */
-export type ExecAppStatus = Omit<ExecAppStatusFieldsFragment, '__typename'>;
+/**
+ * The instances of an app that the platform is holding back because their start failed or
+ * they crash in a loop ({@link ExecAppStatus.heldBack}): `count`, how many are held back
+ * now; `erasuresWaiting`, how many deleted players' erasures wait on one; and `instances`,
+ * up to ten of them, each with its `instanceId`, `nodeType`, `key`, `reason` (as
+ * {@link ExecInstance.heldBack} says it), `since`, `startFailures` and `nextStartAt`.
+ * {@link ExecAPI.instances} with `heldBack: true` lists every one.
+ */
+export type ExecHeldBack = NonNullable<ExecAppStatusQuery['execAppStatus']['heldBack']>;
+/**
+ * An app's active version, kill switches and budget pause.
+ *
+ * `heldBack` (18.44.0, Application API v2.97.0, ck-exec 0.28.0) is on the answer of
+ * {@link ExecAPI.status} alone: the instances the platform is holding back
+ * ({@link ExecHeldBack}). A `count` of 0 means none is. It is null from a manager older
+ * than ck-exec 0.28, and absent on the answers of {@link ExecAPI.activateVersion} and
+ * {@link ExecAPI.setEnabled}, which do not ask for it.
+ */
+export type ExecAppStatus = Omit<ExecAppStatusFieldsFragment, '__typename'> & {
+  heldBack?: ExecHeldBack | null;
+};
 /**
  * What each of an organization's apps may run of compute modules in one datacenter once the
  * organization is funded: `maxInstances` placed at once and `maxReservedMb` of memory they
@@ -1681,15 +1851,38 @@ export class ExecAPI {
     return c;
   }
 
-  /** Guest log lines, newest first, kept for 24 hours. Requires `view_compute_diagnostics`. */
+  /**
+   * Log lines of the app's instances, newest first, kept for 24 hours: what its code logged,
+   * and the platform's own lines about an instance ({@link ExecLogLine}). Requires
+   * `view_compute_diagnostics`.
+   */
   async logs(appId: string, options: ExecLogsOptions = {}): Promise<ExecLogLine[]> {
     const data = await this.graphql.request(ExecLogsDocument, { appId, ...options });
     return data.execLogs.map(strip);
   }
 
-  /** What the manager has placed for the app. Requires `view_compute_diagnostics`. */
-  async instances(appId: string): Promise<ExecInstance[]> {
-    const data = await this.graphql.request(ExecInstancesDocument, { appId });
+  /**
+   * What the manager has placed for the app: its instances, each with its phase and host,
+   * whether the platform is holding it back and why, and what its last start and its last
+   * snapshot used of their fuel ({@link ExecInstance}). Sorted by node type and key.
+   * Requires `view_compute_diagnostics`.
+   *
+   * Without a filter it lists every instance. `{ heldBack: true }` lists only what is
+   * wrong: an instance whose start failed, or that crashes in a loop. `nodeType` and `key`
+   * narrow it to one node type or one instance, so an app with thousands of instances is
+   * not read whole to find one.
+   *
+   * **From 18.44.0 it needs Application API v2.97.0,** with or without a filter: it selects
+   * the new fields, which an earlier API refuses. The fields themselves need hub servers on
+   * ck-exec 0.28.0 and are null before it.
+   */
+  async instances(appId: string, filter: ExecInstancesFilter = {}): Promise<ExecInstance[]> {
+    const data = await this.graphql.request(ExecInstancesDocument, {
+      appId,
+      ...(filter.heldBack == null ? {} : { heldBack: filter.heldBack }),
+      ...(filter.nodeType == null ? {} : { nodeType: filter.nodeType }),
+      ...(filter.key == null ? {} : { key: filter.key }),
+    });
     return data.execInstances.map(strip);
   }
 
@@ -1712,7 +1905,16 @@ export class ExecAPI {
     return data.execEndpointStats.map(strip);
   }
 
-  /** The active version and the switches. Requires `view_compute_diagnostics`. */
+  /**
+   * The active version and the switches, and `heldBack`: how many of the app's instances
+   * the platform is holding back because their start failed or they crash in a loop, with
+   * the first ten ({@link ExecHeldBack}). Read it at the start of a run: a hub that cannot
+   * start is down until its code or its saved state changes, and calling it again does not
+   * help. Requires `view_compute_diagnostics`.
+   *
+   * **From 18.44.0 it needs Application API v2.97.0:** it selects `heldBack`, which an
+   * earlier API refuses. `heldBack` is null from hub servers before ck-exec 0.28.0.
+   */
   async status(appId: string): Promise<ExecAppStatus> {
     const data = await this.graphql.request(ExecAppStatusDocument, { appId });
     return strip(data.execAppStatus);
@@ -1790,7 +1992,10 @@ export class ExecAPI {
    * persisted and stopped, and starts again on the active version at its next
    * call. A deploy changes what NEW instances run, and stops those of a type it drops
    * itself; this moves the running ones of a type it keeps without switching the type
-   * off. Requires `manage_compute`.
+   * off. It also ends the wait of the type's instances that are held back
+   * ({@link ExecInstance}): each is started at its next call, from the same saved state, so
+   * restart a type whose start failed only once what made it fail has changed. Requires
+   * `manage_compute`.
    *
    * @returns The node type and how many instances were stopped.
    */

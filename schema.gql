@@ -1532,6 +1532,10 @@ type App {
   The most speakers whose webcam video one player's game may name in its speaker list: the app's maxVideoSpeakers, else 32. Video the list leaves out is neither sent nor billed; a player whose game sends no list receives every camera in range.
   """
   effectiveMaxVideoSpeakers: Int!
+  """
+  Whether the fleet session that carries a player is told when that player's app state is written (a player-changed notice with what 8). False unless the app turned it on: a notice does not say who wrote, so a game server would be told of its own saves. playerChanges answers appStateChangedAt either way. Set with updateApp (manage_apps).
+  """
+  appStateNotices: Boolean!
   """Timestamp when the app was created."""
   createdAt: DateTime!
   """Timestamp when the app was last updated."""
@@ -2372,6 +2376,10 @@ type VoxelUpdatesByDistanceResponse {
   limit: Int
   """The chunk `skip` applied to this page: the one asked for, or 0."""
   skip: Int
+  """
+  The time up to which this read is complete. Every edit of the region whose createdAt is earlier was readable when the read began, so it is in this answer or in the read's other pages, unless a whole-chunk write superseded it or deleteVoxelUpdates removed it. Pass it as `since` on the next read and add no margin of your own: an edit that becomes readable later carries a createdAt at or after it. That read returns again the edits dated at or after this time, which the reader already holds. For a read of several pages, send every page with the same `since` and keep the FIRST page's completeThrough. It is the platform's clock when the read began, less the time an edit may take to become readable after its createdAt, 30 seconds by default. An edit recorded through this API (updateVoxel, updateChunk, a hub's world.set_voxels and world.set_chunk, rollbackVoxelUpdates) is readable within 5 seconds of its createdAt, or it is refused and nothing is written. The rest of that time allows for an edit a player makes over a realtime connection, which the realtime servers date when they accept it and store afterwards. It moves on while nobody edits, so a read of an unchanged region returns nothing.
+  """
+  completeThrough: DateTime!
 }
 
 """
@@ -2430,7 +2438,9 @@ type RollbackVoxelEventResult {
   reason: String
 }
 
-"""How many of an app's recorded voxel edits match a selection."""
+"""
+How many of an app's recorded voxel edits match a selection, and how recent the newest is.
+"""
 type VoxelUpdateCount {
   """
   Recorded edits that match (BigInt as a decimal string): one for each voxel position that holds an edit.
@@ -2438,6 +2448,10 @@ type VoxelUpdateCount {
   edits: BigInt!
   """Chunks that hold at least one of those edits."""
   chunks: Int!
+  """
+  The newest createdAt among those edits, or null when none match. An edit carries the time of its last write.
+  """
+  newestCreatedAt: DateTime
 }
 
 """
@@ -2615,7 +2629,7 @@ type ExecDeployResult {
 }
 
 """
-One guest log line from an app’s ck-exec instances (`ctx.log`), kept for 24 hours.
+One log line of an app’s ck-exec instances, kept for 24 hours: a line its code logged (`ctx.log`), or one the platform wrote about an instance.
 """
 type ExecLogLine {
   """
@@ -2623,7 +2637,7 @@ type ExecLogLine {
   """
   id: String!
   """
-  The node type that logged it; empty for a platform note (lines dropped over a rate).
+  The node type that logged it, or that a platform line is about (a failed start, a crash loop, a start or a snapshot close to its fuel); empty for a platform note about the app as a whole (lines dropped over a rate).
   """
   nodeType: String!
   """The instance key."""
@@ -2710,9 +2724,45 @@ type ExecInstance {
   """Milliseconds since it entered this phase."""
   sinceMs: Float!
   """
-  Why the manager will not place it right now (a crash loop, a failed start), when it will not.
+  Why the platform is holding this instance back, when it is; null when it is not. An instance is held back when its start failed or when it crashed five times in a minute, and no start of it is tried before `nextStartAt`, whatever calls it. A reason that starts with `START_FAILED: ` means the start failed in the app’s own code or saved state (its `spawn` or `load` returned an error, trapped, or ran out of fuel or time, or its module could not be loaded): it stays held back until it has started again, and each failure doubles the wait, from 5 seconds up to an hour by default. Deploying a version that changes the node type, or `execRestartType`, ends the wait at once. Callers of a held-back instance are answered `Unavailable`, with a message that starts with this reason.
   """
   heldBack: String
+  """
+  Since when it has been failing: its first failed start since it last started, or the first crash of the loop. Null when it is not held back, and from a manager older than ck-exec 0.28.
+  """
+  heldBackSince: DateTime
+  """
+  How many starts of it have failed in a row in the app’s own code since it last started; 0 for an instance that starts. It begins again at 1 after a deploy that changes the node type or an `execRestartType`. Null from a manager older than ck-exec 0.28.
+  """
+  startFailures: Int
+  """
+  The earliest time its next start is tried, while it is held back. A start is tried when something next asks for the instance at or after this time (a call, a subscription, a deleted player’s erasure); a time in the past means the next such request starts it. Null when it is not held back, and from a manager older than ck-exec 0.28.
+  """
+  nextStartAt: DateTime
+  """
+  How many deleted players’ erasures wait on this instance: it holds saved state and cannot be asked about them while it is held back, so those erasures stay open until it starts. Null when none waits, and from a manager older than ck-exec 0.28.
+  """
+  erasuresWaiting: Int
+  """
+  The fuel its last start used (`spawn`, or `load` from its saved state), whether that start worked or failed. Compare it with `lastStartFuelLimit`: a start that needs more than it is given fails. Null until the instance has started since the execution manager last changed leader, and from a manager or a host older than ck-exec 0.28.
+  """
+  lastStartFuel: Float
+  """
+  The fuel that start was given: the node type’s `fuel_per_call`, plus 256 for each byte of the snapshot it loaded. Null where `lastStartFuel` is.
+  """
+  lastStartFuelLimit: Float
+  """
+  The fuel its last stored snapshot took to take (`persist`), which has `fuelPerCall` to spend: a snapshot that needs more fails, and the state is then no longer saved. Null until a snapshot of it has been stored since the execution manager last changed leader, and from a manager or a host older than ck-exec 0.28.
+  """
+  lastSnapshotFuel: Float
+  """
+  The size in bytes of the snapshot stored for it, which its next start loads. Null when none is stored, and from a manager older than ck-exec 0.28.
+  """
+  lastSnapshotBytes: Int
+  """
+  The fuel one call into this instance has: its node type’s `fuel_per_call` on the version it runs, or on the active version while it is stopped. Null for a node type the active version does not deploy, and from a manager older than ck-exec 0.28.
+  """
+  fuelPerCall: Float
   """
   Its node type is not in the app’s active version: a deploy or a rollback dropped the type and stopped the instance. It keeps its saved state, which a version that deploys the type again starts it from. Never true for a mod. Null from a manager older than ck-exec 0.19.
   """
@@ -2733,6 +2783,44 @@ type ExecVersion {
   The deployed manifest as JSON: the root and each node type with its kind, parent, client access, calls, node API scopes and limits. A type’s spawn seed is replaced by its size in bytes (`seed_bytes`). Null if the version’s row is gone.
   """
   manifestJson: String
+}
+
+"""
+An instance of an app that the platform is holding back, in the summary `execAppStatus` gives. `execInstances(heldBack: true)` lists every one, with what its last start used.
+"""
+type ExecHeldBackInstance {
+  """The instance id."""
+  instanceId: String!
+  """Its node type."""
+  nodeType: String!
+  """Its key; empty for the root hub."""
+  key: String!
+  """
+  Why it is held back, as `ExecInstance.heldBack` says it. A reason that starts with `START_FAILED: ` is a start that failed in the app’s own code or saved state.
+  """
+  reason: String!
+  """Since when it has been failing."""
+  since: DateTime!
+  """
+  How many starts of it have failed in a row in the app’s own code; 0 for a crash loop.
+  """
+  startFailures: Int!
+  """The earliest time its next start is tried."""
+  nextStartAt: DateTime
+}
+
+"""
+The instances of an app that the platform is holding back because their start failed or they crash in a loop: one read that says whether any hub of the app is down in its own code.
+"""
+type ExecHeldBack {
+  """How many of the app’s instances are held back now."""
+  count: Int!
+  """
+  How many deleted players’ erasures wait on a held-back instance. They stay open until the instance starts.
+  """
+  erasuresWaiting: Int!
+  """Up to ten of them, by node type and key."""
+  instances: [ExecHeldBackInstance!]!
 }
 
 """
@@ -2791,6 +2879,10 @@ type ExecAppStatus {
   Memory, in MB, those instances reserve now (what maxReservedMb limits). Null from a manager older than ck-exec 0.15.
   """
   reservedMb: Int
+  """
+  The app’s instances that are held back because their start failed or they crash in a loop: how many, and the first few with the reason and since when. A count of 0 means none is. Read it at the start of a run: a hub that cannot start is down until its code or its saved state changes, and calling it again does not help. Null from a manager older than ck-exec 0.28.
+  """
+  heldBack: ExecHeldBack
 }
 
 """
@@ -3131,6 +3223,44 @@ type FleetSessionInfo {
 }
 
 """
+When the things a game server keeps about one player last changed in an app. Each time is null until that thing first changes. A time that differs from the one you hold means that thing is to be read again, with the player's app token.
+"""
+type PlayerChange {
+  """The player (BigInt as a decimal string)."""
+  userId: BigInt!
+  """
+  When what myTeams and myChannels answer for the player last changed: a team or channel joined, left or removed from, a ban set or lifted, the roles the player holds, the name, rank or rights of one of those roles, or a team or channel the player is in renamed, changed or deleted.
+  """
+  groupsChangedAt: DateTime
+  """
+  When what myContacts and myBlocks answer for the player last changed: a contact accepted or removed, or a block set or lifted, by the player or by the other player. A request that is still waiting moves nothing.
+  """
+  contactsChangedAt: DateTime
+  """
+  When the player's communication settings (myCommSettings) last changed: the player's choices, a parent's consent, or the player's age bracket.
+  """
+  commChangedAt: DateTime
+  """
+  When the player's app state (userAppState) was last written or deleted, by the player's client or by the app's own code.
+  """
+  appStateChangedAt: DateTime
+}
+
+"""
+The answer of playerChanges: the players with something changed, and the time to ask from next.
+"""
+type PlayerChanges {
+  """
+  Pass this as `since` in the next call. It is the database clock when this answer was read, less 30 seconds. A change is stamped when it is made and is answered once it is saved, so the next call looks back far enough to include one that was being saved during this call. A change made in those 30 seconds is therefore answered more than once: compare each time with the one you hold.
+  """
+  asOf: DateTime!
+  """
+  One entry for each player named that has a time to answer, in order of userId. With `since`, only the players with a time at or after it.
+  """
+  players: [PlayerChange!]!
+}
+
+"""
 A one-time server id for signInWithMinecraft. The Minecraft client joins it through Mojang’s session service (as for any server) as the account signed in to the game, then signs in with it before expiresAt.
 """
 type MinecraftChallenge {
@@ -3140,6 +3270,88 @@ type MinecraftChallenge {
   serverId: String!
   """When the server id stops being accepted."""
   expiresAt: DateTime!
+}
+
+"""
+Where one ticket stands in the sign-in line: how many are ahead, the wait estimated now, and whether to try the sign-in.
+"""
+type SignInQueuePlace {
+  """
+  How many are ahead of this sign-in. 0 when its turn has come, and for an expired ticket.
+  """
+  place: Int!
+  """
+  The platform's estimate, now, of the wait until this sign-in's turn, in milliseconds. It can grow: the line moves at what the platform is taking. 0 when the turn has come.
+  """
+  estimatedWaitMs: Int!
+  """
+  True when the turn has come: try the sign-in now, with the ticket. A turn is kept for one minute.
+  """
+  ready: Boolean!
+  """
+  True when the ticket is no longer good: it was used for a sign-in, its turn passed more than a minute ago, the sign-in holds a newer ticket, or it is not a ticket. Sign in without it: a new one is handed out if there is still a wait.
+  """
+  expired: Boolean!
+}
+
+"""An API instance, as the sign-in line hears from it."""
+type SignInQueueInstance {
+  """The instance: its host, process and a random tag."""
+  id: String!
+  """Sign-ins a second it says it can take."""
+  ratePerSecond: Float!
+  """
+  Checks of a Minecraft account a second it may ask of Mojang. 0 while it is backing off after Mojang refused it.
+  """
+  mojangRatePerSecond: Float!
+  """Milliseconds since it was last heard from."""
+  heardMsAgo: Int!
+}
+
+"""
+An organization's own line: its players waiting because it is over its sign-ins a minute.
+"""
+type SignInQueueOrganization {
+  """The organization."""
+  orgId: BigInt!
+  """How many wait in it."""
+  length: Int!
+  """
+  Sign-ins a second it moves at: the organization's sign-ins a minute, over 60.
+  """
+  ratePerSecond: Float!
+}
+
+"""
+The sign-in line of this tier, for an operator: whether it is on, how long it is, how fast it moves, and who is heard from.
+"""
+type SignInQueueState {
+  """
+  Whether the line is switched on (setSignInQueue). Off, sign-in behaves as it did before there was a line.
+  """
+  enabled: Boolean!
+  """
+  Whether the instance that answered reaches the shared store. False, that instance signs players in without a line until it does.
+  """
+  reachable: Boolean!
+  """How many sign-ins wait in the line for the tier."""
+  length: Int!
+  """
+  Sign-ins a second the line moves at: the sum of what the instances heard from in the last five seconds say they can take.
+  """
+  ratePerSecond: Float!
+  """How many Minecraft sign-ins wait for Mojang's check."""
+  mojangLength: Int!
+  """
+  Checks a second the instances may ask of Mojang between them. 0 while every instance is backing off.
+  """
+  mojangRatePerSecond: Float!
+  """The instances heard from in the last five seconds."""
+  instances: [SignInQueueInstance!]!
+  """
+  The organizations whose own line somebody waits in, at most 256 of them.
+  """
+  organizations: [SignInQueueOrganization!]!
 }
 
 """
@@ -4438,6 +4650,245 @@ type CrmBackfillPreview {
 type CrmBackfillResult {
   organizations: Int!
   records: Int!
+}
+
+"""
+The seat one player holds in an app. A player the answer leaves out holds no seat and never has. `seated` is the question a game server asks: true while the seat's plan is ACTIVE or GRACE.
+"""
+type PlayerSeat {
+  """The player (BigInt as a decimal string)."""
+  userId: BigInt!
+  """
+  Whether the seat admits the player now. False for a seat whose plan has ended or been revoked: the player is one whose seat ran out, not one who never had a seat.
+  """
+  seated: Boolean!
+  """The state of the seat's plan."""
+  state: SeatState!
+  """The plan the seat belongs to (BigInt as a decimal string)."""
+  planId: BigInt!
+  """The seat within its plan, from 1."""
+  seatNo: Int!
+  """
+  The end of the period paid for. After it the plan is in GRACE or has ended.
+  """
+  paidThrough: DateTime
+  """
+  When the seat stops admitting the player unless the plan renews first. Ask again at or after this time.
+  """
+  accessUntil: DateTime
+}
+
+"""
+The state of a seat plan, and so of every seat in it. A seat admits its player while the plan is ACTIVE or GRACE. Ending a plan never changes the player's account or sign-in.
+"""
+enum SeatState {
+  """Paid for now."""
+  ACTIVE
+  """
+  The renewal date has passed and the seller is still retrying the payment. Seats still admit their players.
+  """
+  GRACE
+  """
+  The plan is over: it was cancelled and its paid period ran out, a renewal failed for good, or the seller ended it.
+  """
+  ENDED
+  """
+  The payment was refunded or lost in a dispute, or an admin revoked the plan.
+  """
+  REVOKED
+}
+
+"""
+What a checkout for a seat plan starts with. Put `checkoutRef` in the `custom` data of the seat package when you add it to the seller's basket, under the key `customKey`. Keep `planKey` for a buyer who has no account: it is the only way that buyer manages the plan, and it is returned this once.
+"""
+type SeatCheckout {
+  """
+  The reference the seller returns with its payment events. It is not a secret. Send it as the package's custom data: `{ "ck_checkout": "<checkoutRef>" }`.
+  """
+  checkoutRef: String!
+  """
+  The key of the basket's custom data that carries `checkoutRef`: ck_checkout.
+  """
+  customKey: String!
+  """
+  The secret that manages the plan this checkout pays for (seatPlans, issueSeatCode, releaseSeat). Never send it to the seller or put it in a URL the seller sees. Not needed when the checkout named a holder.
+  """
+  planKey: String!
+}
+
+"""
+One seat of a plan, as its holder sees it. It says whether the seat is taken, never by whom: a seat code tells the buyer nothing about the player who used it.
+"""
+type SeatPlanSeat {
+  """The seat within its plan, from 1."""
+  seatNo: Int!
+  """Whether a player holds the seat."""
+  taken: Boolean!
+  """Whether the player who holds it is the plan's own holder."""
+  takenByHolder: Boolean!
+  """
+  Whether an unused code for the seat is out. The code itself is shown only when it is made.
+  """
+  codeOutstanding: Boolean!
+  """When the unused code stops working."""
+  codeExpiresAt: DateTime
+  """
+  When the holder may next free this seat. Null: now. A seat can be freed 30 days after it was last freed.
+  """
+  movableAt: DateTime
+}
+
+"""A seat plan as its holder sees it: its state, its dates and its seats."""
+type SeatPlan {
+  """The plan (BigInt as a decimal string)."""
+  planId: BigInt!
+  state: SeatState!
+  """The end of the period paid for."""
+  paidThrough: DateTime
+  """When the seats stop admitting their players unless it renews."""
+  accessUntil: DateTime
+  """
+  Whether the buyer has asked the seller to cancel. The seats stay to the end of the period paid for.
+  """
+  cancelPending: Boolean!
+  seats: [SeatPlanSeat!]!
+}
+
+"""
+A new seat code. It is shown this once: asking again for the same seat makes a new code and ends this one.
+"""
+type SeatCode {
+  """
+  The code a player types, 16 letters and digits in four groups. Case, spaces and dashes do not matter when it is redeemed.
+  """
+  code: String!
+  seatNo: Int!
+  """When the code stops working if unused."""
+  expiresAt: DateTime!
+}
+
+"""One payment the seller reported for a seat plan."""
+type SeatPlanPayment {
+  """The seller's transaction id."""
+  transactionId: String!
+  paidAt: DateTime!
+  """The end of the period this payment bought."""
+  periodEnd: DateTime!
+  """
+  Where `periodEnd` comes from: provider (the seller's next payment date), estimate (one month after the payment, until the seller says) or manual.
+  """
+  periodSource: String!
+  """paid, disputed, refunded or chargeback."""
+  status: String!
+  statusAt: DateTime!
+  amount: String
+  currency: String
+  methodName: String
+}
+
+"""One seat of a plan, with the account that holds it."""
+type SeatPlanSeatRecord {
+  seatNo: Int!
+  userId: BigInt
+  assignedAt: DateTime
+  releasedAt: DateTime
+  codeOutstanding: Boolean!
+  codeExpiresAt: DateTime
+}
+
+"""One row of a seat plan's audit trail."""
+type SeatPlanEvent {
+  at: DateTime!
+  """
+  What happened: the seller's event type, or seat_redeemed, seat_code_issued, seat_released, plan_granted_by_hand and the like.
+  """
+  kind: String!
+  seatNo: Int
+  userId: BigInt
+  """Who did it: tebex, org_token:<id> or user:<id>."""
+  actor: String!
+  detail: String
+}
+
+"""
+A seat plan in full, for an admin: the purchase, its payments, its seats with the accounts that hold them, and its audit trail (the newest 200 rows).
+"""
+type SeatPlanRecord {
+  appId: BigInt!
+  planId: BigInt!
+  """tebex or manual."""
+  provider: String!
+  """
+  The seller's subscription reference, or the transaction id of a single payment.
+  """
+  providerRef: String!
+  packageId: BigInt
+  state: SeatState!
+  seatCount: Int!
+  recurring: Boolean!
+  holderUserId: BigInt
+  checkoutRef: String
+  paidThrough: DateTime
+  accessUntil: DateTime
+  """ended, refunded or chargeback, once one of them applies."""
+  endReason: String
+  cancelRequestedAt: DateTime
+  cancelAbortedAt: DateTime
+  providerEndedAt: DateTime
+  revokedAt: DateTime
+  revokedReason: String
+  """Whether it was bought with the seller's test payment method."""
+  testPayment: Boolean!
+  createdAt: DateTime!
+  payments: [SeatPlanPayment!]!
+  seats: [SeatPlanSeatRecord!]!
+  events: [SeatPlanEvent!]!
+}
+
+"""A Tebex package that sells seats."""
+type TebexSeatPackage {
+  """The package's id in Tebex."""
+  packageId: BigInt!
+  """The app its seats are for."""
+  appId: BigInt!
+  """The seats one unit of the package grants."""
+  seats: Int!
+  active: Boolean!
+}
+
+"""One stored Tebex webhook event. Nothing about the buyer is kept."""
+type TebexWebhookEvent {
+  eventId: String!
+  eventType: String!
+  eventAt: DateTime
+  receivedAt: DateTime!
+  """
+  received (being applied), then applied, ignored or failed, with the reason.
+  """
+  outcome: String!
+  transactionId: String
+  recurringReference: String
+  appId: BigInt
+  planId: BigInt
+}
+
+"""Operator only. The Tebex webhook's state in this environment."""
+type TebexSeatsStatus {
+  """
+  Whether a webhook secret is configured. Without one every delivery is refused.
+  """
+  configured: Boolean!
+  webhookEnabled: Boolean!
+  acceptTestPayments: Boolean!
+  """
+  What is done with a sender address that is not one of Tebex: off, log or enforce.
+  """
+  addressCheck: String!
+  allowedAddresses: [String!]!
+  packages: [TebexSeatPackage!]!
+  eventsLast24Hours: Int!
+  failedLast7Days: Int!
+  lastEventAt: DateTime
 }
 
 type ServiceQuota {
@@ -6551,14 +7002,64 @@ type BuddyLiveRates {
 
 """Usage totals for a single GraphQL operation over the window."""
 type GraphqlOperationUsageRow {
-  """GraphQL operation name (or '(anonymous)')."""
+  """
+  The operation's name as the caller's document named it, or the root field for a document without a name; '(unknown)' for a count recorded without one.
+  """
   operationName: String!
-  """Total invocation count (string counter)."""
+  """
+  Operations received plus operations answered (string counter): twice `calls`, since each call that succeeds is counted once each way. Kept as it was; read `calls` for the number of calls.
+  """
   totalOps: String!
+  """
+  Calls of this operation that succeeded (string counter), one for each root field resolved. A call that was refused or failed is not counted here, and neither is one made with an org token (orgTokenOperations) or one that names no app. A subscription's pushes are rows of their own, named `<operation>:push`, with bytes and no calls.
+  """
+  calls: String!
   """Total bytes sent for this operation (string counter)."""
   sendBytes: String!
   """Total bytes received for this operation (string counter)."""
   recvBytes: String!
+}
+
+"""
+The calls an organization's servers made of one operation with its org tokens, over a window or in one minute of it.
+"""
+type OrgTokenOperationRow {
+  """
+  The root field called (mintManagedPlayerToken, openFleetSession, refreshFleetSession, execConnectAsServer, fleetSessions, ...), whatever the document was named.
+  """
+  operationName: String!
+  """
+  With perMinute: the start of the minute this row counts. Otherwise null, and the row counts the whole window.
+  """
+  minute: DateTime
+  """
+  Calls answered, whether with a result or an error (BigInt as a decimal string).
+  """
+  calls: BigInt!
+  """
+  Of those, the calls answered with an error (BigInt as a decimal string): refused for a missing scope or an app outside the token, PLATFORM_BUSY, a limit reached, and so on.
+  """
+  errors: BigInt!
+}
+
+"""
+What an organization's servers called with its org tokens in a window, by operation.
+"""
+type OrgTokenOperations {
+  """Start of the window answered."""
+  from: DateTime!
+  """
+  End of the window answered: the `to` asked for, or the time of the read.
+  """
+  to: DateTime!
+  """
+  One row for each operation called, by name; with perMinute, one for each operation in each minute it was called, by minute and then name. An operation that was not called has no row.
+  """
+  rows: [OrgTokenOperationRow!]!
+  """
+  True when there were more rows than one answer carries (5,000): ask for a shorter window.
+  """
+  truncated: Boolean!
 }
 
 """
@@ -8621,7 +9122,22 @@ type Query {
     appId: BigInt
   ): [FleetSessionInfo!]!
   """
-  Guest log lines from an app's ck-exec instances (`ctx.log`), newest first, kept for 24 hours. Requires the org 'view_compute_diagnostics' permission.
+  What a game server needs to keep its copy of its players current: for up to 1,000 players of one app, when each player's teams and channels (myTeams, myChannels), contacts and blocks (myContacts, myBlocks), communication settings (myCommSettings) and app state (userAppState) last changed. Call it every few seconds for the players a server carries, with `since` set to the last answer's `asOf`. When one of a player's times differs from the one you hold, read that thing again with the player's app token; the reads are fields of one query, so one request carries them all. Left out of the answer: a player with nothing changed since `since`, a player for whom nothing has changed in this app yet, and an id that is not a player of this app. A player who is missing is one to keep as you have them. Without `since` the answer is every named player that has a time, which is how a server starts and a full check to run now and then. Two callers. A GAME SERVER, with an org token holding the scope fleet:session, whose organization owns the app (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. Refused FORBIDDEN without the scope or the permission, SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list, and BAD_USER_INPUT for more than 1,000 ids. The times are the database's clock, to the millisecond: compare them with each other and with `since`, never with your own clock.
+  """
+  playerChanges(
+    """One of the organization's apps (BigInt as a decimal string)."""
+    appId: BigInt!
+    """
+    The players to ask about (BigInt as decimal strings), at most 1,000. Name the players the server carries; a repeated id is asked about once.
+    """
+    userIds: [BigInt!]!
+    """
+    Only players with a time at or after this (ISO-8601). Pass the last answer's `asOf`. Left out: every named player that has a time.
+    """
+    since: DateTime
+  ): PlayerChanges!
+  """
+  Log lines from an app's ck-exec instances, newest first, kept for 24 hours: what its code logs (`ctx.log`), and the platform's own lines about an instance. The platform writes an error line starting `START_FAILED: ` when an instance's start fails in the app's own code (at the first failure, then at most once an hour while it keeps failing) and an info line when it starts again; an error line when an instance crashes five times in a minute; and a warning when a start or a snapshot used three quarters or more of its fuel. Those lines carry the instance's node type and key and no flow. Requires the org 'view_compute_diagnostics' permission.
   """
   execLogs(
     """The app whose ck-exec code this is about."""
@@ -8657,11 +9173,23 @@ type Query {
     sinceMinutes: Int
   ): [ExecEndpointStat!]! @requiresPermission(scope: "app", permission: "view_compute_diagnostics", scopeArg: "appId")
   """
-  What the execution manager has placed for an app: every instance, its phase and host. Requires the org 'view_compute_diagnostics' permission.
+  What the execution manager has placed for an app: its instances, each with its phase and host, whether the platform is holding it back and why, and what its last start and its last snapshot used of their fuel. Without arguments it lists every instance; `heldBack: true` lists only what is wrong (an instance whose start failed, or that crashes in a loop), and `nodeType` and `key` narrow it to one node type or one instance, so an app with thousands of instances is not read whole to find one. Sorted by node type and key. Requires the org 'view_compute_diagnostics' permission.
   """
   execInstances(
     """The app whose ck-exec code this is about."""
     appId: BigInt!
+    """
+    true: only the instances the platform is holding back (`heldBack` is not null). false: only those it is not. Omitted: both.
+    """
+    heldBack: Boolean
+    """
+    Only instances of this node type: a type of the manifest, or a mod as `mod:<name>`.
+    """
+    nodeType: String
+    """
+    Only instances with this key (at most 256 characters); with `nodeType`, the one instance at that address. The root hub’s key is empty.
+    """
+    key: String
   ): [ExecInstance!]! @requiresPermission(scope: "app", permission: "view_compute_diagnostics", scopeArg: "appId")
   """
   An app's deployed ck-exec versions, newest first, and which is active. Requires the org 'view_compute_diagnostics' permission.
@@ -8671,7 +9199,7 @@ type Query {
     appId: BigInt!
   ): [ExecVersion!]! @requiresPermission(scope: "app", permission: "view_compute_diagnostics", scopeArg: "appId")
   """
-  Whether an app's ck-exec code may run: its active version, kill switches and budget pause. Requires the org 'view_compute_diagnostics' permission.
+  Whether an app's ck-exec code may run: its active version, kill switches and budget pause, and (`heldBack`) how many of its instances the platform is holding back because their start failed or they crash in a loop, with the first few. Requires the org 'view_compute_diagnostics' permission.
   """
   execAppStatus(
     """The app whose ck-exec code this is about."""
@@ -8882,7 +9410,7 @@ type Query {
   """
   listVoxels(input: ListVoxelsInput!): [Voxel!]!
   """
-  Lists recorded voxel edits for the chunks of a region, grouped per chunk and paginated over chunks: a cube (center +/- maxDistance, by increasing distance) or a box between two corners (lowChunk and highChunk, at most 4,913 chunks, by x, y, z). It reads the edit log alone, so chunks whose grid was never stored are included. Edits a whole-chunk write has superseded (recorded before Chunk.voxelsUpdatedAt) are left out; the states it stored are listed. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only.
+  Lists recorded voxel edits for the chunks of a region, grouped per chunk and paginated over chunks: a cube (center +/- maxDistance, by increasing distance) or a box between two corners (lowChunk and highChunk, at most 4,913 chunks, by x, y, z). It reads the edit log alone, so chunks whose grid was never stored are included. Edits a whole-chunk write has superseded (recorded before Chunk.voxelsUpdatedAt) are left out; the states it stored are listed. Each answer carries `completeThrough`, the time up to which the read is complete: a reader that keeps a region current passes it as the next read’s `since`. Pages are cut over the chunks that hold edits, so a chunk that loses its last edit while the pages are read (deleteVoxelUpdates, a whole-chunk write) can move a later chunk past a page: read the region again after such a removal. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only.
   """
   listVoxelUpdatesByDistance(input: ListVoxelUpdatesByDistanceInput!): VoxelUpdatesByDistanceResponse!
   """
@@ -8940,7 +9468,7 @@ type Query {
     after: String
   ): VoxelUpdateHistoryConnection!
   """
-  Counts an app's recorded voxel edits (the voxel_updates log, one for each voxel position that holds an edit) and the chunks that hold them: every edit of the app, or those in a box of chunks, those made in a time window, or both. For seeing how much a world's edit log holds before reading it or removing from it. Requires manage_apps on the app: call it with an app token of an account that holds it.
+  Counts an app's recorded voxel edits (the voxel_updates log, one for each voxel position that holds an edit) and the chunks that hold them, and answers the newest createdAt among them: every edit of the app, or those in a box of chunks, those made in a time window, or both. For seeing how much a world's edit log holds, and how recent it is, before reading it or removing from it. Requires manage_apps on the app: call it with an app token of an account that holds it.
   """
   voxelUpdateCount(input: VoxelUpdateSelectionInput!): VoxelUpdateCount! @requiresPermission(scope: "app", permission: "manage_apps", scopeArg: "input.appId")
   """
@@ -9035,6 +9563,17 @@ type Query {
     """The app (tenant) whose allowance to read."""
     appId: BigInt!
   ): AppComputeBudgetInfo @requiresPermission(scope: "app", permission: "manage_apps", scopeArg: "appId")
+  """
+  Where sign-ins stand in the line, for the tickets a refused sign-in was handed (extensions.queue.ticket of a PLATFORM_BUSY answer from mintManagedPlayerToken, exchangeManagedPlayerAssertion or signInWithMinecraft). Use it to show a player their place and wait without trying the sign-in again: it attempts nothing, and costs the platform far less than a sign-in. Answers in the order asked, for at most 1000 tickets a call (BAD_REQUEST past that). When ready is true, try the sign-in with the ticket. When expired is true, try the sign-in without it. A string that is not a ticket answers as an expired one. Needs no credential: a ticket says nothing about who it is for, and is good only for the sign-in it was handed to. An org token, a session or no bearer at all may call it. Reads are counted by network address, in tickets: a game server can read the places of thousands of waiting players every second, and a string the platform did not sign counts for many tickets. An address past its count is refused RATE_LIMITED with extensions.retryAfterMs, the time to wait before asking again.
+  """
+  signInQueue(
+    """The tickets, at most 1000."""
+    tickets: [String!]!
+  ): [SignInQueuePlace!]!
+  """
+  OPERATOR ONLY. The sign-in line of this tier: whether it is on, how many wait, how fast it moves, the instances heard from, and the organizations whose own line somebody waits in.
+  """
+  signInQueueState: SignInQueueState! @requiresPermission(scope: "operator", permission: "is_operator")
   """
   OPERATOR: where the erasure of a deleted account stands (what deleting it erases, app by app), or null if none was asked for. While a legal hold defers it, preservedIdentity carries what the account row said before it was blanked.
   """
@@ -9404,6 +9943,70 @@ type Query {
   """
   crmBackfillPreview: CrmBackfillPreview! @requiresPermission(scope: "operator", permission: "is_operator")
   """
+  The seat check: for up to 1,000 players of one app, the seat each holds. A game server asks it when a player joins and again at or after the answer's accessUntil, or every few minutes for the players it carries, since a refund ends a seat at once. A player who is left out holds no seat. `seated` is true while the seat's plan is ACTIVE or GRACE. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT for more than 1,000 ids.
+  """
+  playerSeats(
+    """One of the organization's apps (BigInt as a decimal string)."""
+    appId: BigInt!
+    """The players to ask about (BigInt as decimal strings), at most 1,000."""
+    userIds: [BigInt!]!
+  ): [PlayerSeat!]!
+  """
+  The seat plans a holder manages, newest first: by holderUserId, the plans that account holds, or by planKey, the plan that key manages. Give exactly one. The answer is empty until the seller's payment event has arrived, so a join page asks again every few seconds after its buyer returns from checkout. Seats are shown as taken or free, never with the player who holds them. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT with neither or both.
+  """
+  seatPlans(
+    """
+    The app the plans belong to, one of the organization's apps (BigInt as a decimal string).
+    """
+    appId: BigInt!
+    """
+    The account that holds the plans (BigInt as a decimal string). The answer is the plans that account holds in this app, the newest 50 at most. Give this or planKey, never both.
+    """
+    holderUserId: BigInt
+    """
+    The key that manages one plan, as beginSeatCheckout returned it. The answer is that plan, once its payment has arrived. Give this or holderUserId, never both. BAD_USER_INPUT for a value that does not have a plan key's form. A key that manages no plan in this app is answered with an empty list.
+    """
+    planKey: String
+  ): [SeatPlan!]!
+  """
+  For support: seat plans in full, with their payments, the accounts in their seats and their audit trail. Find them by planId, by providerRef (the seller's subscription reference or a transaction id, as on the buyer's receipt) or by userId (a player who holds a seat or a plan). Give exactly one. An admin of the app's organization, with a session holding manage_players, or a Crowded Kingdoms operator. Refused FORBIDDEN otherwise.
+  """
+  seatPlanRecords(
+    """
+    The app the plans belong to (BigInt as a decimal string). The answer holds no plan of another app.
+    """
+    appId: BigInt!
+    """
+    The plan to read (BigInt as a decimal string). Give exactly one of planId, providerRef, and userId.
+    """
+    planId: BigInt
+    """
+    The seller's subscription reference or a transaction id, as on the buyer's receipt. The API compares it whole, without the spaces around it. Give exactly one of planId, providerRef, and userId.
+    """
+    providerRef: String
+    """
+    An account (BigInt as a decimal string). The answer is the plans that account holds and the plans it has a seat in, 50 at most. Give exactly one of planId, providerRef, and userId.
+    """
+    userId: BigInt
+  ): [SeatPlanRecord!]!
+  """
+  Operator only. The Tebex webhook in this environment: whether a secret is configured, its switches, the sender address check, the packages that sell seats, and how many events arrived and failed.
+  """
+  tebexSeatsStatus: TebexSeatsStatus! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
+  Operator only. Stored Tebex webhook events, newest first. With onlyUnapplied, those that failed, were ignored or are still marked received.
+  """
+  tebexWebhookEvents(
+    """
+    The most events to return. 50 when left out. The API reads a number below 1 as 1 and a number above 200 as 200.
+    """
+    limit: Int = 50
+    """
+    True returns only the events that were not applied: those that failed, were ignored, or are still marked received. False, the default, returns every stored event.
+    """
+    onlyUnapplied: Boolean = false
+  ): [TebexWebhookEvent!]! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
   Lists the org-scoped quota rules explicitly configured for an organization (excludes app-, tier-, and free-tier-default quotas). Use `effectiveQuota` to resolve the limit actually applied for a given metric. Requires the 'view_usage' org permission.
   """
   quotasForOrg(
@@ -9658,7 +10261,7 @@ type Query {
     since: DateTime
   ): OrgUsageSummary! @requiresPermission(scope: "org", permission: "view_usage", scopeArg: "orgId")
   """
-  Top GraphQL operations for an app ranked by bytes over the time range. Read-only reporting; the app must be linked to an environment in the org. Requires the 'view_usage' org permission.
+  An app's GraphQL operations over a time range, the largest by bytes first: what was called with its players' app tokens (and any other token of a signed-in account that names the app), summed over every player. Each row carries the operation's name, its calls (`calls`) and its bytes. The range runs from `since` to `to`, or to now without `to`, and a minute is counted when it starts in the range. Counts are kept by the minute and written every five seconds, so a call is in the answer a few seconds after it is made and a minute is final a few seconds after it ends. Only calls that succeeded are counted. Calls made with an org token are not here: read orgTokenOperations. At most 100 operations. Read-only reporting; the app must be the organization's. Requires the 'view_usage' org permission.
   """
   appGraphqlOperations(
     """Organization id (BigInt) that owns the app."""
@@ -9666,12 +10269,41 @@ type Query {
     """App id (BigInt) to report operations for."""
     appId: BigInt!
     """
-    Start of the time range (ISO-8601 DateTime or relative duration such as 1d, 7d, 1h) up to now.
+    Start of the time range (ISO-8601 DateTime or relative duration such as 1d, 7d, 1h).
     """
     since: DateTime!
-    """Max number of operations to return (default 20)."""
+    """Max number of operations to return (default 20, at most 100)."""
     limit: Int = 20
+    """
+    End of the time range, exclusive (ISO-8601 DateTime). Left out: now. Refused (BAD_REQUEST) when it is not after `since`.
+    """
+    to: DateTime
   ): [GraphqlOperationUsageRow!]! @requiresPermission(scope: "org", permission: "view_usage", scopeArg: "orgId")
+  """
+  What an organization's servers called with its org tokens between two times: for each operation, the calls and how many of them were answered with an error. For an organization that wants to see what its game servers ask of Crowded Kingdoms (sign-ins, fleet sessions, hub connections) without counting on its own side. Narrow it to one org token (`orgTokenId`) or one app (`appId`); `perMinute` answers a row for each minute. Counts are kept by the minute and written every five seconds: a call is in the answer a few seconds after it is made, and a minute is final a few seconds after it ends. A minute is counted when it starts in the window. A call is counted under the app it names when that app is the organization's, answered or refused, from the first call. A call that names another organization's app, or an app that does not exist, is counted with the calls that name no app, so the organization's total is every call and no count is kept under an app that is not its own. The platform checks an app the first time an organization's token names it; a server that names many apps new to it within a few seconds has some of those calls counted under no app too. A call refused before the org token was recognised (a token that is revoked or malformed, a request from a browser, a field an org token cannot call) is not counted. The calls a server makes with a PLAYER'S app token are not here: read appGraphqlOperations for the app. Counting began with this field; earlier calls have no rows. The window is at most 31 days, 24 hours with perMinute (BAD_REQUEST past that). Not a billing meter. Requires the 'view_usage' org permission, with a person's session.
+  """
+  orgTokenOperations(
+    """The organization (BigInt as a decimal string)."""
+    orgId: BigInt!
+    """
+    Start of the window (ISO-8601 DateTime, or a relative duration such as 15m or 1h back from now).
+    """
+    from: DateTime!
+    """End of the window, exclusive (ISO-8601 DateTime). Left out: now."""
+    to: DateTime
+    """
+    Only the calls made with this org token, one of the organization's, revoked or not (BigInt as a decimal string; orgTokens lists them; NOT_FOUND otherwise). Left out: every org token of the organization.
+    """
+    orgTokenId: BigInt
+    """
+    Only the calls that name this app, one of the organization's (BigInt as a decimal string; NOT_FOUND otherwise). Left out: every call, those that name no app, or an app that is not the organization's, included.
+    """
+    appId: BigInt
+    """
+    True for a row for each operation in each minute; the window is then at most 24 hours.
+    """
+    perMinute: Boolean = false
+  ): OrgTokenOperations! @requiresPermission(scope: "org", permission: "view_usage", scopeArg: "orgId")
   """
   Replication and GraphQL byte totals plus the top GraphQL operations for one app over the time range. Read-only reporting; the app must be linked to an environment in the org. Requires the 'view_usage' org permission.
   """
@@ -10058,7 +10690,7 @@ input ListVoxelUpdatesByDistanceInput {
   """
   skip: Int
   """
-  Optional inclusive lower time bound; only edits with createdAt >= this timestamp are returned. For a reader that keeps a region current: pass the newest createdAt it has read, LESS A FEW SECONDS. An edit's createdAt is the time it was taken, and it becomes readable a moment later, so a read from exactly the newest time can miss an edit taken just before it and stored just after. Reading the overlap again returns edits the reader already holds, which is harmless. What `since` reports: a new edit, an edit written again, and a reverted edit (rollbackVoxelUpdates stamps the revert with its own time). What it cannot report, because the edit is no longer there to return: edits a whole-chunk write replaced (the chunk's own time moves; read getChunksByDistance with its since) and edits deleteVoxelUpdates removed (read the region again after a delete).
+  Optional inclusive lower time bound; only edits with createdAt >= this timestamp are returned. For a reader that keeps a region current: read it once without `since`, and from then on pass the `completeThrough` of the last read, with no margin of your own. An edit's createdAt is taken before the edit becomes readable, so a read from the newest createdAt a reader has seen can miss an edit dated just before it and stored just after; `completeThrough` is the time before which that can no longer happen. What `since` reports: a new edit, an edit written again, and a reverted edit (rollbackVoxelUpdates stamps the revert with its own time). What it cannot report, because the edit is no longer there to return: edits a whole-chunk write replaced (the chunk's own time moves; read getChunksByDistance with its since) and edits deleteVoxelUpdates removed (read the region again after a delete).
   """
   since: DateTime
 }
@@ -10805,7 +11437,7 @@ type Mutation {
     input: CreateAppInput!
   ): App! @requiresPermission(scope: "org", permission: "manage_apps", scopeArg: "input.orgId")
   """
-  Update mutable fields of an existing app (name, description, visibility, status, metadata, wildernessWritesOpen, claimOwnerKeys, replayLoggingEnabled, replayLoggingRecordsMedia, replayLoggingRecordsVoice, replayLoggingRecordsVideo, minPlayerAge, idleTimeoutSeconds, maxVoiceSpeakers, maxVideoSpeakers); only fields present in the input are changed. Turning replayLoggingEnabled on is refused with INPUT_LOG_FUNDS_NEEDED unless the org's wallet can spend at least the projected cost of keeping one retention period of the app's recent traffic (extensions.requiredMicrousd and spendableMicrousd say how much), or the org is billing-exempt; recordings already kept go on billing after it is turned off, until they age out. Turning it off is refused with SAFETY_LOG_REQUIRED while the app admits players under 18. Requires the 'manage_apps' permission on the app (resolved via its org); super admins bypass. Use this to publish (status=LIVE), change visibility (PUBLIC lists the app in the marketplace), or restore an archived app (status back to DRAFT/LIVE); a restore counts against the cap of 10 apps for an organization without a funded wallet or auto-billing (APP_LIMIT_REACHED). Throws if the app id does not exist.
+  Update mutable fields of an existing app (name, description, visibility, status, metadata, wildernessWritesOpen, claimOwnerKeys, replayLoggingEnabled, replayLoggingRecordsMedia, replayLoggingRecordsVoice, replayLoggingRecordsVideo, minPlayerAge, idleTimeoutSeconds, maxVoiceSpeakers, maxVideoSpeakers, appStateNotices); only fields present in the input are changed. Turning replayLoggingEnabled on is refused with INPUT_LOG_FUNDS_NEEDED unless the org's wallet can spend at least the projected cost of keeping one retention period of the app's recent traffic (extensions.requiredMicrousd and spendableMicrousd say how much), or the org is billing-exempt; recordings already kept go on billing after it is turned off, until they age out. Turning it off is refused with SAFETY_LOG_REQUIRED while the app admits players under 18. Requires the 'manage_apps' permission on the app (resolved via its org); super admins bypass. Use this to publish (status=LIVE), change visibility (PUBLIC lists the app in the marketplace), or restore an archived app (status back to DRAFT/LIVE); a restore counts against the cap of 10 apps for an organization without a funded wallet or auto-billing (APP_LIMIT_REACHED). Throws if the app id does not exist.
   """
   updateApp(
     """Numeric id of the app to update."""
@@ -11045,7 +11677,7 @@ type Mutation {
     nodeType: String
   ): ExecAppStatus! @requiresPermission(scope: "app", permission: "manage_compute", scopeArg: "appId")
   """
-  Moves one node type's running instances to the app's active version: each is persisted and stopped, and starts again on the active version at its next call. A deploy (execDeploy, execActivateVersion) changes which version NEW instances run but leaves the running instances of the types it keeps on theirs until they stop (it stops those of a type it drops itself); this is how to move them without switching the type off. Requires the org 'manage_compute' permission.
+  Moves one node type's running instances to the app's active version: each is persisted and stopped, and starts again on the active version at its next call. A deploy (execDeploy, execActivateVersion) changes which version NEW instances run but leaves the running instances of the types it keeps on theirs until they stop (it stops those of a type it drops itself); this is how to move them without switching the type off. It also ends the wait of the type's instances that are held back (`ExecInstance.heldBack`): each is started at its next call, from the same saved state, so restart a type whose start failed only once what made it fail has changed. Requires the org 'manage_compute' permission.
   """
   execRestartType(
     """The app whose ck-exec code this is about."""
@@ -11355,11 +11987,11 @@ type Mutation {
     input: RevokeGroupFromGridInput!
   ): [GridGroupGrant!]! @requiresPermission(scope: "app", permission: "manage_apps", scopeArg: "input.appId")
   """
-  Records (upserts) a single voxel edit in the voxel_updates log for one chunk and returns the resulting Voxel. WRITES world state; getChunk returns the edit in the chunk's voxelStates (the packed grid itself is written only by updateChunk). Requires a valid bearer token AND voxel-edit permission for the target region: the user must have active app access, the `update_voxel_data` tier permission, and `update_voxel_data` on the most specific grid covering the chunk (the smallest by volume; of equal ones the lowest grid id), so a claim, a plot or a safe zone decides its chunks and the app's world grid decides only the wilderness. A chunk no grid covers is refused, and so is a chunk only the app's world grid covers while the app's wilderness is closed (App.wildernessWritesOpen false).
+  Records (upserts) a single voxel edit in the voxel_updates log for one chunk and returns the resulting Voxel. WRITES world state; getChunk returns the edit in the chunk's voxelStates (the packed grid itself is written only by updateChunk). Requires a valid bearer token AND voxel-edit permission for the target region: the user must have active app access, the `update_voxel_data` tier permission, and `update_voxel_data` on the most specific grid covering the chunk (the smallest by volume; of equal ones the lowest grid id), so a claim, a plot or a safe zone decides its chunks and the app's world grid decides only the wilderness. A chunk no grid covers is refused, and so is a chunk only the app's world grid covers while the app's wilderness is closed (App.wildernessWritesOpen false). An edit that cannot be recorded within 5 seconds is refused with PLATFORM_BUSY and nothing is written: send it again.
   """
   updateVoxel(input: UpdateVoxelInput!): Voxel! @requiresPermission(scope: "runtime", permission: "update_voxel_data", scopeArg: "input.appId")
   """
-  Reverts every voxel edit made by `userId` in `appId` between `from` and `to`, returning one RollbackVoxelEventResult per affected voxel (`applied` tells you whether each was actually changed). DEFAULTS to dryRun=true, which only PREVIEWS the planned reversions without writing; pass dryRun=false to actually apply them (DESTRUCTIVE — mutates world state). A reverted voxel’s edit-log row takes the earlier edit’s type, state and author and the ROLLBACK’s time as its createdAt, so a client reading edits `since` its last sync sees the revert. When the app’s wilderness is closed (`wildernessOpen` false), an applied rollback that would write any chunk of closed, unclaimed wilderness is refused (403) before it writes anything; a dry run is not. Requires a valid bearer token AND the `manage_apps` permission on the org that owns `appId` (super admins bypass).
+  Reverts every voxel edit made by `userId` in `appId` between `from` and `to`, returning one RollbackVoxelEventResult per affected voxel (`applied` tells you whether each was actually changed). DEFAULTS to dryRun=true, which only PREVIEWS the planned reversions without writing; pass dryRun=false to actually apply them (DESTRUCTIVE — mutates world state). A reverted voxel’s edit-log row takes the earlier edit’s type, state and author and the ROLLBACK’s time as its createdAt, so a client reading edits `since` its last sync sees the revert. A rollback that runs for longer than a few seconds gives its rows the time it finishes, so that they are readable within 5 seconds of their createdAt as every edit is; one too large for that is refused with PLATFORM_BUSY and changes nothing: roll back a shorter window. When the app’s wilderness is closed (`wildernessOpen` false), an applied rollback that would write any chunk of closed, unclaimed wilderness is refused (403) before it writes anything; a dry run is not. Requires a valid bearer token AND the `manage_apps` permission on the org that owns `appId` (super admins bypass).
   """
   rollbackVoxelUpdates(input: RollbackVoxelUpdatesInput!): [RollbackVoxelEventResult!]! @requiresPermission(scope: "app", permission: "manage_apps", scopeArg: "input.appId")
   """
@@ -11670,6 +12302,13 @@ type Mutation {
   Sign a Minecraft player in to one of Crowded Kingdoms' own apps, as a player its organization manages (no Crowded Kingdoms account): the same app token mintManagedPlayerToken returns, refreshed with refreshAppToken. ck-api asks Mojang whether `username` joined with `serverId` (minecraftChallenge) and admits the player only on a yes; the player is identified by its Minecraft account, not its name. Refusals: MINECRAFT_VERIFICATION_FAILED (extensions.reason: malformed, forged, expired, not_joined, replayed: start again from minecraftChallenge), MINECRAFT_VERIFICATION_UNAVAILABLE (Mojang did not answer; retryable), TERRITORY_NOT_SUPPORTED (the declared country, or the network's country or region), AGE_REQUIREMENT_NOT_MET (under 13, or under the app's or the country's minimum age; it names no age, and the same Minecraft account is then refused for 24 hours whatever it sends), LEGAL_ACCEPTANCE_REQUIRED (acceptedDocuments misses one in extensions.missingDocuments), and ORG_LEGAL_ACCEPTANCE_REQUIRED for an organization that has not accepted the Org-Managed Players Addendum. The age is checked once Mojang has confirmed the account, and the birth month of its first admitted sign-in stays its own: a later birthDate is ignored. The accepted documents are recorded with method IN_GAME. Public; rate-limited per address.
   """
   signInWithMinecraft(input: SignInWithMinecraftInput!): AppTokenResponse!
+  """
+  OPERATOR ONLY. Switch the sign-in line of this tier on or off, at once and without a deploy. Off, a sign-in that cannot be taken is refused PLATFORM_BUSY with retryAfterMs and no queue, and an organization over its sign-ins a minute is refused RATE_LIMITED: what happened before there was a line. The places held when it is switched off are not kept. The switch stays as set until it is set again. Refused with SERVICE_UNAVAILABLE on an instance that has no shared store.
+  """
+  setSignInQueue(
+    """True switches the line on, false off."""
+    enabled: Boolean!
+  ): SignInQueueState! @requiresPermission(scope: "operator", permission: "is_operator")
   """
   OPERATOR: erase the player-side content of a deleted account, as a deletion does: one deleted before account erasure existed (2026-10-23), or one whose erasure stopped after its retries (its attempts start again). Refused for an account that is not deleted. A legal hold defers it.
   """
@@ -12099,6 +12738,69 @@ type Mutation {
     orgId: ID
   ): CrmBackfillResult! @requiresPermission(scope: "operator", permission: "is_operator")
   """
+  Gives a player the seat a code names: what a game server calls when a player types a seat code. The code is used up and the seat is the player's until its plan ends or its holder frees it. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. NOT_FOUND for a code that does not work, whatever the reason (mistyped, used, replaced, expired, or its plan has ended): the answer does not say which. CONFLICT when the player already holds a seat that admits them; the code is then not looked at and stays unused. RATE_LIMITED after five wrong codes for the same player in 15 minutes. BAD_USER_INPUT when userId is not an account.
+  """
+  redeemSeatCode(
+    """
+    The app the player is joining, one of the organization's apps (BigInt as a decimal string). The API looks for the code among this app's seats only, so a code of another app is a wrong code here.
+    """
+    appId: BigInt!
+    """The player who typed the code (BigInt as a decimal string)."""
+    userId: BigInt!
+    """
+    The code as the player typed it. Case, spaces and dashes do not matter.
+    """
+    code: String!
+  ): PlayerSeat!
+  """
+  Starts a checkout for a seat plan, before the buyer is sent to the seller. The answer's checkoutRef goes in the seat package's custom data, and the seller's payment event brings it back, which is how the plan finds its holder. With holderUserId (a purchase made in the game) that account holds the plan and takes its first seat when the payment arrives. Without it (a purchase on the web) the plan is managed with the answer's planKey. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. BAD_USER_INPUT when holderUserId is not an account.
+  """
+  beginSeatCheckout(
+    """
+    The app the seats are for, one of the organization's apps (BigInt as a decimal string). It must be the app the seat package sells seats for. The payment looks for the checkout in that app, so a checkout started for another app is not found, and the plan is made with no holder and no plan key.
+    """
+    appId: BigInt!
+    """The buyer's own account, when the buyer is a signed-in player."""
+    holderUserId: BigInt
+  ): SeatCheckout!
+  """
+  Makes a code for a free seat of a plan, to give to a player. The code is returned this once and works for 30 days or until the plan ends. Asking again for the same seat makes a new code and ends the earlier one. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. A server names the plan's holder (holderUserId) or its planKey; an admin needs neither. NOT_FOUND for a plan or seat that is not this app's or that the holder or key does not manage. CONFLICT for a seat that is taken, and for a plan that is not ACTIVE or GRACE.
+  """
+  issueSeatCode(input: SeatOfPlanInput!): SeatCode!
+  """
+  Frees a seat, so its plan's holder can give it to another player. The player who held it keeps their account and loses the seat at once. A holder may free the same seat again 30 days later; an admin at any time. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. A server names the plan's holder (holderUserId) or its planKey. NOT_FOUND for a plan or seat the caller does not manage. CONFLICT for a seat that is already free, and for one moved less than 30 days ago (the message gives the date).
+  """
+  releaseSeat(input: SeatOfPlanInput!): SeatPlan!
+  """
+  For support: grants a seat plan by hand, paid through the instant given, or gives more time to one granted earlier (planId). It behaves as a bought plan does and has no renewal. An admin of the app's organization (manage_players) or an operator; recorded in the plan's audit trail with the reason. BAD_USER_INPUT for seats outside 1 to 100, a paidThrough that is not in the future, or a holderUserId that is not an account.
+  """
+  grantSeatPlan(input: GrantSeatPlanInput!): SeatPlanRecord!
+  """
+  For support: revokes a seat plan, whatever the seller says of it, or lifts an earlier revocation. Its seats stop admitting their players at once; their accounts are untouched. An admin of the app's organization (manage_players) or an operator; recorded with the reason. NOT_FOUND for a plan that is not this app's.
+  """
+  setSeatPlanRevoked(input: SetSeatPlanRevokedInput!): SeatPlanRecord!
+  """
+  For support: puts an account in a seat by hand, replacing whoever held it, or frees the seat (userId null), without the holder's 30 day wait. An admin of the app's organization (manage_players) or an operator; recorded with the reason. NOT_FOUND for a plan or seat that is not this app's, CONFLICT when the account already holds another seat of the plan, BAD_USER_INPUT when userId is not an account.
+  """
+  assignSeat(input: AssignSeatInput!): SeatPlanRecord!
+  """
+  Operator only. Sets the Tebex webhook's switches: webhookEnabled (off refuses deliveries with 503, so Tebex sends them again later) and acceptTestPayments (off ignores payments made with Tebex's Test Payments method, as a production environment must). Recorded with the reason.
+  """
+  setTebexSeats(input: SetTebexSeatsInput!): TebexSeatsStatus! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
+  Operator only. Says which Tebex package sells seats: its id in Tebex, the app the seats are for, and the seats one unit grants. A payment for a package that is not mapped changes nothing and is stored, so it can be applied afterwards with reprocessTebexEvent. A plan keeps the seat count it was made with. Recorded with the reason. BAD_USER_INPUT for seats outside 1 to 100 and for an app that does not exist.
+  """
+  setTebexSeatPackage(input: SetTebexSeatPackageInput!): TebexSeatPackage! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
+  Operator only. Applies a stored Tebex event again and answers its outcome: for one that failed, or one that was ignored before its package was mapped. Applying an event that was already applied changes nothing. NOT_FOUND for an id that was never stored.
+  """
+  reprocessTebexEvent(
+    """
+    Tebex's id of the stored event, as tebexWebhookEvents gives it in eventId. The API drops the spaces around it.
+    """
+    eventId: String!
+  ): String! @requiresPermission(scope: "operator", permission: "is_operator")
+  """
   Creates or updates a quota enforcement rule (idempotent upsert keyed by org/app/tier + metric + period) and returns it. Scope is inferred from the input ids: an app-scoped rule requires the 'manage_quotas' app permission, an org-scoped rule requires the 'manage_quotas' org permission, and a global rule (no org/app/tier) requires super admin. Changes which limit `effectiveQuota` resolves for the metric; does not retroactively alter past usage.
   """
   setQuota(
@@ -12300,7 +13002,7 @@ type Mutation {
     appId: BigInt!
   ): GameHost
   """
-  Creates or replaces a chunk's dense voxel grid and/or per-voxel states for the given app and coordinates, records each provided voxel state as an individual voxel update, and asynchronously uploads the chunk to the CDN. WRITES world state. A whole-chunk write: every voxel edit recorded for the chunk at or before it is superseded and removed, so the chunk reads back as written (Chunk.voxelsUpdatedAt; Application API v2.70.0). A client that saves a grid it read earlier therefore overwrites edits made since that read. Leaves chunkState and LODs untouched. Requires an app token for the app and either the 'manage_apps' permission on the app (resolved via its org; super admins bypass) or the voxel edit permission for this chunk that updateVoxel checks (app access, the tier's update_voxel_data, and update_voxel_data on the most specific grid covering the chunk). Throws FORBIDDEN otherwise, and for a chunk only the app's world grid covers while the app's wilderness is closed (App.wildernessWritesOpen false).
+  Creates or replaces a chunk's dense voxel grid and/or per-voxel states for the given app and coordinates, records each provided voxel state as an individual voxel update, and asynchronously uploads the chunk to the CDN. WRITES world state. A whole-chunk write: every voxel edit recorded for the chunk at or before it is superseded and removed, so the chunk reads back as written (Chunk.voxelsUpdatedAt; Application API v2.70.0). A client that saves a grid it read earlier therefore overwrites edits made since that read. Leaves chunkState and LODs untouched. Requires an app token for the app and either the 'manage_apps' permission on the app (resolved via its org; super admins bypass) or the voxel edit permission for this chunk that updateVoxel checks (app access, the tier's update_voxel_data, and update_voxel_data on the most specific grid covering the chunk). Throws FORBIDDEN otherwise, and for a chunk only the app's world grid covers while the app's wilderness is closed (App.wildernessWritesOpen false). A write that cannot be recorded within 5 seconds is refused with PLATFORM_BUSY and nothing is written: send it again.
   """
   updateChunk(input: ChunkUpdateInput!): Chunk!
   """
@@ -13043,7 +13745,7 @@ input CreateOrgTokenInput {
   """Optional expiry timestamp; omit for a non-expiring token."""
   expiresAt: DateTime
   """
-  What the token may do: 'players:mint' and 'players:manage' (org-managed players), 'fleet:session' (its game servers' fleet sessions and hub connections), in any combination. Omit for a token with no scope, which can do nothing.
+  What the token may do: 'players:mint' and 'players:manage' (org-managed players), 'fleet:session' (its game servers' fleet sessions and hub connections, and their read of when the players they carry last changed, playerChanges), 'seats:manage' (seat plans in its apps: the seat check playerSeats, redeemSeatCode, beginSeatCheckout, seatPlans, issueSeatCode and releaseSeat), in any combination. Omit for a token with no scope, which can do nothing.
   """
   scopes: [String!]
   """
@@ -13190,6 +13892,10 @@ input UpdateAppInput {
   The most speakers whose webcam video one player's game may name in its speaker list: 1 to 32. A longer list is refused. null returns the app to 32. The realtime servers apply it within about 15 seconds, to lists already sent too. Omit to leave unchanged.
   """
   maxVideoSpeakers: Int
+  """
+  Tell the fleet session that carries a player when that player's app state is written (true), or do not (false, the default). With it on, every write of a carried player's app state (updateUserAppState, deleteUserAppState, a hub's players.set_state) sends that session a player-changed notice with what 8, at most one a second for a player. A notice does not say who wrote, so a game server that saves the state of the players it carries is told of its own saves: turn it on when something other than that server writes a player's state, and expect a notice for each of the server's own writes too. playerChanges answers appStateChangedAt whatever this says, and changes to teams, channels, contacts, blocks and communication settings notify whatever this says. Takes effect within about 30 seconds. Omit, or send null, to leave unchanged.
+  """
+  appStateNotices: Boolean
 }
 
 input AdmitAppCodeInput {
@@ -13311,6 +14017,10 @@ input MintManagedPlayerTokenInput {
   The region the player lives in, ISO 3166-2 within country (such as UA-30). Required in a country Crowded Kingdoms checks by region (territoryPolicies lists its regions): without it, or in a blocked region, the player is refused TERRITORY_NOT_SUPPORTED. Checked at each sign-in, not stored.
   """
   region: String
+  """
+  The ticket a refused try of this sign-in was handed: extensions.queue.ticket of a PLATFORM_BUSY answer. Send it with the next try of the same sign-in (the same organization, app and player). Optional: the platform keeps the place of a sign-in itself while its ticket is good, so a try without the ticket stands in the same place. A ticket of another sign-in, a used one and an expired one are ignored. Read the place without trying the sign-in with signInQueue(tickets).
+  """
+  queueTicket: String
 }
 
 input ProvisionManagedPlayersInput {
@@ -13411,6 +14121,10 @@ input ExchangeManagedPlayerAssertionInput {
   The compact JWS your organization signed for this player (header alg EdDSA, ES256 or RS256 with a registered kid; claims iss, aud, sub, iat, exp at most 300 s after iat, a fresh jti, and optionally gamertag). Use each once.
   """
   assertion: String!
+  """
+  The ticket a refused try of this sign-in was handed: extensions.queue.ticket of a PLATFORM_BUSY answer. Send it with the next try of the same sign-in (the same organization, app and player). Optional: the platform keeps the place of a sign-in itself while its ticket is good, so a try without the ticket stands in the same place. A ticket of another sign-in, a used one and an expired one are ignored. Read the place without trying the sign-in with signInQueue(tickets).
+  """
+  queueTicket: String
 }
 
 """The app to open a fleet session in."""
@@ -13999,6 +14713,10 @@ input SignInWithMinecraftInput {
   The documents the player accepted in game: every one playerLegalDocuments and appRequiredDocuments(appId) name, at those versions. They are recorded with method IN_GAME.
   """
   acceptedDocuments: [AcceptedDocumentInput!]!
+  """
+  The ticket a refused try of this sign-in was handed: extensions.queue.ticket of a PLATFORM_BUSY answer. Send it with the next try of the same sign-in (the same organization, app and player). Optional: the platform keeps the place of a sign-in itself while its ticket is good, so a try without the ticket stands in the same place. A ticket of another sign-in, a used one and an expired one are ignored. Read the place without trying the sign-in with signInQueue(tickets).
+  """
+  queueTicket: String
 }
 
 """A document the player accepted: its id and the version they saw."""
@@ -14370,6 +15088,80 @@ input SetCrmSyncInput {
   mode: CrmSyncMode
   webhookEnabled: Boolean
   """Why, for the audit (crm_sync_changes)."""
+  reason: String!
+}
+
+"""
+Names a seat of a plan and shows the caller may manage it: `holderUserId`, the account that holds the plan, or `planKey`, the plan's secret. An admin's session needs neither.
+"""
+input SeatOfPlanInput {
+  """One of the organization's apps (BigInt as a decimal string)."""
+  appId: BigInt!
+  planId: BigInt!
+  """The seat within the plan, from 1."""
+  seatNo: Int!
+  """
+  The player on whose behalf a game server acts. It must be the account that holds the plan.
+  """
+  holderUserId: BigInt
+  """The plan's key, from beginSeatCheckout."""
+  planKey: String
+}
+
+input GrantSeatPlanInput {
+  appId: BigInt!
+  """
+  An earlier plan granted by hand, to give it more time. Left out: a new plan.
+  """
+  planId: BigInt
+  """How many seats a new plan holds, from 1 to 100."""
+  seats: Int!
+  """The plan is paid through this instant (ISO-8601, in the future)."""
+  paidThrough: DateTime!
+  """The account that manages a new plan, if a player does."""
+  holderUserId: BigInt
+  """Why, for the audit trail."""
+  reason: String!
+}
+
+input SetSeatPlanRevokedInput {
+  appId: BigInt!
+  planId: BigInt!
+  """True revokes the plan. False lifts an earlier revocation."""
+  revoked: Boolean!
+  """Why, for the audit trail."""
+  reason: String!
+}
+
+input AssignSeatInput {
+  appId: BigInt!
+  planId: BigInt!
+  seatNo: Int!
+  """The account to seat. Null frees the seat."""
+  userId: BigInt
+  """Why, for the audit trail."""
+  reason: String!
+}
+
+input SetTebexSeatsInput {
+  """False refuses deliveries with 503, so Tebex sends them again later."""
+  webhookEnabled: Boolean
+  """
+  False ignores payments made with Tebex's Test Payments method. A production environment sets it.
+  """
+  acceptTestPayments: Boolean
+  reason: String!
+}
+
+input SetTebexSeatPackageInput {
+  """The package's id in Tebex."""
+  packageId: BigInt!
+  """The app its seats are for."""
+  appId: BigInt!
+  """Seats per unit, from 1 to 100."""
+  seats: Int!
+  """False stops new plans from this package. Default true."""
+  active: Boolean
   reason: String!
 }
 

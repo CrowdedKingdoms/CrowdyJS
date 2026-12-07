@@ -36,6 +36,8 @@ so it needs that Application API or newer; promote the Application API before th
 
 | CrowdyJS | Needs the Application API (ck-api) |
 | --- | --- |
+| 18.44.1 | as 18.44.0. Its `schema.gql` and schema types are the Application API's at v2.100.0, where 18.44.0 carried v2.97.0's; no call was added or changed |
+| 18.44.0 | as 18.43.0 for every call 18.43.0 had that a game or a game server makes at run time, `voxels.listByDistance` included: it asks for `completeThrough` and, against an API before v2.97.0, asks again once without it and answers `completeThrough: null`. v2.97.0 or later for the new calls (`fleetSessions.playerChanges`, `usage.orgTokenOperations`) and for four developer calls that now select a v2.97.0 field: `voxels.count` (`newestCreatedAt`), `usage.appGraphqlOperations` (`calls`, `to`), `exec.instances` (the filter and the held-back fields), and `exec.status` (`heldBack`). Against v2.96.0 each of those six fails with HTTP 400 before anything runs. `fleetSessions.readPlayer` needs what the single reads need. See [What 18.44.0 needs](#what-18440-needs). |
 | 18.43.0 | v2.96.0 or later: every call that answers an app token selects `playerPass` (`portal.mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, `signInWithMinecraft`), and `portal.playerPass`, `exec.callAsPolicy`, and `exec.setCallAsPolicy` are new. Through 18.42.0 those token calls needed v2.90.0. `ExecConnection.vouch` needs hub servers on ck-exec 0.27.0. Every other call needs what 18.42.0 needs |
 | 18.42.0 | v2.95.0 or later: `managedPlayers.settings` selects `fleetSessionsOpen`, and `fleetSessions.list`, `voxels.count`, `voxels.delete`, and `voxels.deleteUntilComplete` are new. An organization admin's `fleetSessions.close` and a refresh sent again after a lost answer rely on v2.95.0 too. Every other call needs what 18.41.0 needs. The client uses the address a refresh answers, a rule made for v2.95.1 and later (see [Token refresh during gameplay](#token-refresh-during-gameplay)) |
 | 18.41.0 | v2.90.0 or later: every call that answers an app token selects `userId` (`portal.mintAppToken`, `exchangeCode`, `refresh`, `exchangeManagedPlayerAssertion`, `signInWithMinecraft`), and `managedPlayers.deleteMany` is new. Through 18.40.1 those token calls needed v2.85.0. `managedPlayers.settings` selects the fleet limits of v2.89.0, and `exec.orgComputeCeiling` reads v2.88.0's. A fleet session's not-present reports need realtime servers v0.51.0 |
@@ -62,10 +64,70 @@ so it needs that Application API or newer; promote the Application API before th
 | 18.7.0 | v2.40.0 or later (`runtimeGate`, channel audio) |
 | 18.6.0 | v2.39.0 or later (every app read selects `replayLoggingEnabled`) |
 
+### What 18.44.0 needs
+
+18.44.0 wraps three server releases. Each part works when its server is there, and nothing
+else in the SDK waits for it.
+
+| Part | Needs | On an older server |
+| --- | --- | --- |
+| A fleet session's refusals name their player (`sendRefused`), and a notice says a carried player changed (`playerChanged`) | Realtime servers v0.52.0. As of December 2, 2026, v0.52.0 is on no tier | Refusals are 3 bytes and no notice arrives, as with 18.43.0 |
+| `fleetSessions.playerChanges`, `usage.orgTokenOperations` | Application API v2.97.0 | The call fails with HTTP 400 |
+| `voxels.count`, `usage.appGraphqlOperations`, `exec.instances`, `exec.status` | Application API v2.97.0, from 18.44.0 on | The call fails with HTTP 400. With 18.43.0 these four work against v2.96.0 |
+| `voxels.listByDistance` answers `completeThrough` | Application API v2.97.0 | The read works and `completeThrough` is `null` |
+| `fleetSessions.readPlayer` | What `myTeams`, `myChannels`, `myContacts`, `myBlocks`, and `userAppState` need | No change |
+| The held-back fields of `exec.instances` and `exec.status`, and `CrowdyExecError.startFailed` | Hub servers on ck-exec 0.28.0 | The fields are null, and no call is answered `START_FAILED: ` |
+| A voxel write refused `PLATFORM_BUSY` | Application API v2.97.0 | The write is not refused this way |
+
+Application API v2.97.0 and ck-exec 0.28.0 are on the dev tier since December 2, 2026. The
+test tier and production run Application API v2.96.0 on that date.
+
 CrowdyJS targets browsers by default and uses native `fetch`, `WebSocket`,
 `crypto`, `btoa`, and `atob`. Node tools can still use the SDK, but must
 provide browser-compatible globals when opening realtime connections (e.g.
 pass `webSocketImpl` on Node ≤ 21 for subscriptions).
+
+**A request that carries your token follows no redirect (18.44.0).** The Application API
+never answers a GraphQL request with a redirect, so the SDK sends each request with
+`redirect: 'manual'` and refuses a redirect answer with `CrowdyHttpError`. The request and
+its Bearer token go to the address the client was given, or to one the Application API
+named, and nowhere else. If you pass your own `fetch` (`createCrowdyClient({ fetch })`), it
+must honor `redirect: 'manual'` or never follow a redirect to another origin: a `fetch`
+that follows one hands the request's body, and with some HTTP libraries the token, to the
+address the redirect names.
+
+**A WebSocket class you pass the SDK must not follow redirects (18.44.1).** A browser's
+`WebSocket` and Node's built-in one never do. A class you supply can (`ws` does with
+`followRedirects`), and it then reports the address it ended at in `url`. When a hub
+connection's, a subscription's, or a grid program host's socket opens at another scheme,
+host, or path than the one it was given, the SDK closes it and sends nothing on it: no
+`connection_init` with your token, no hub call, no player's pass. An address you gave as
+`http:` or `https:` is the `ws:` or `wss:` address a socket opens it as. The hub connection fails with `Unavailable`, and a
+subscription reports a `CrowdyRealtimeError` and connects again.
+
+**A credential is kept out of errors and logs (18.44.1).**
+
+- **A token that cannot travel in an HTTP header is refused before the request is made.**
+  `fetch` refuses a header that holds a NUL, a line break, or a character above U+00FF, and
+  names the whole header in its error. A token that starts with a line break is such a
+  header, because the token follows `Bearer ` in it. The SDK now throws `CrowdyProtocolError`
+  first, with a message that describes the token and never shows it. Nothing is sent, and
+  the request is not counted toward re-discovery. A token that ends in a line break is sent
+  as before: `fetch` strips it. Strip a token where you read it.
+- **A hub connection's connect token is taken out of what the gateway says.** A close
+  reason, the body of a refused upgrade, and a socket's error are shown without the token,
+  as it is and percent-encoded, and without whatever follows `token=`. An `onAccessEnded`
+  listener is told the reason the same way. A reason that quotes no token is unchanged.
+- **Node prints the connect URL when you ask it to.** With `NODE_DEBUG=undici`, `fetch`, or
+  `websocket`, Node itself writes each request line to stderr, and a hub connection's
+  request line ends in its connect token. The SDK cannot change that: keep those variables
+  off where logs are kept.
+
+**Logging a client does not print its token (18.44.0).** `console.log(client)` and
+`JSON.stringify(client)` show whether the client holds a token and never the token.
+`client.session.getToken()` is the one way to read it. The answers that carry a token or a
+pass (`AppTokenResponse`, a fleet session's answer, `PlayerPass`) are plain objects: keep
+them out of your logs.
 
 ## Quick start
 
@@ -539,14 +601,14 @@ and the fleet session calls, grouped under `client.admin` and mirrored at the to
 |---|---|
 | `client.organizations` | Orgs, members, RBAC roles, org API tokens (with `scopes` and `appIds` for org-managed players). |
 | `client.managedPlayers` | Org-managed players: list, provision, rename, disable, end sessions, delete; assertion signing keys; whether the org pays for their mods in an app; where the org stands on the addendum. See [Org-managed players](#org-managed-players). |
-| `client.fleetSessions` | For an organization's own game servers (18.40.0): `open`, `refresh`, and `close` a fleet session with the organization's org token, and `list` the open ones (18.42.0). An admin of the organization lists them and closes any of them with a session. The session itself is `FleetSession` from `@crowdedkingdoms/crowdyjs/fleet` (Node), and `client.exec.connectAsServer` opens the server's hub connection. An org token and a fleet token stay on a server your organization runs. See [Game servers: fleet sessions](#game-servers-fleet-sessions). |
+| `client.fleetSessions` | For an organization's own game servers (18.40.0): `open`, `refresh`, and `close` a fleet session with the organization's org token, and `list` the open ones (18.42.0). An admin of the organization lists them and closes any of them with a session. `playerChanges` answers when the players a server carries last changed, and `readPlayer` reads one player's teams, channels, contacts, blocks, and app state as one request with that player's token (18.44.0). The session itself is `FleetSession` from `@crowdedkingdoms/crowdyjs/fleet` (Node), and `client.exec.connectAsServer` opens the server's hub connection. An org token and a fleet token stay on a server your organization runs. See [Game servers: fleet sessions](#game-servers-fleet-sessions). |
 | `client.apps` | App registry, discovery + routing (`create`, `routeFor`, `marketplace`), visibility, and player-code admission mode / allow-list administration. The safety log's state for players (`recording`, readable with an app token) and the app's own documents (`setRequiredDocuments`). |
 | `client.moderation` | An app's safety reports for its moderators (`moderate_safety`): `reports`, `resolveReport`, `escalateReport`. See [Player safety](#player-safety). |
 | `client.appAccess` | Access tiers + per-user grants, and the feature keys a tier grants (`defineFeature`, `grantTierFeature`, `tierFeatures`, …), which a hub checks with the node API's `players.features`; timed bans (`suspend`, `unsuspend`) and `resyncTierGridPermissions`. |
 | `client.billing` | Org wallet + per-app spend budgets. |
 | `client.payments` | Payment checkouts (wallet top-ups, plan purchases). |
 | `client.quotas` | Usage quotas at the org/app scope. |
-| `client.usage` | Replication + GraphQL usage reporting. |
+| `client.usage` | Replication + GraphQL usage reporting: `appSummary`, `appGraphqlOperations` (an app's operations with their `calls`, between `since` and `to`), `orgTokenOperations` (what your servers called with your org tokens, by operation and by minute; 18.44.0), and `playerPulse`. |
 | `client.sharedEnvironment` | Publish to shared, runtime gating, spend caps, auto-billing. |
 | `client.gameApps` | App grids (`createGrid` / `deleteGrid`), first-class grid ownership (`ownership` / `assignOwnership` / `transferOwnership`), and grid runtime-permission administration, including open grids (`setOpenPermissions` / `openPermissions`, 18.1.0): the keys a grid grants every player, which a zone everyone may build in needs, since the most specific grid over a chunk decides who builds there. |
 
@@ -1057,7 +1119,7 @@ if (!done.complete) {
 
 | Call | Application API | Answer |
 | --- | --- | --- |
-| `count(selection)` | `voxelUpdateCount` | `edits` (a decimal string) and `chunks` |
+| `count(selection)` | `voxelUpdateCount` | `edits` (a decimal string), `chunks`, and `newestCreatedAt` (18.44.0, Application API v2.97.0: the newest `createdAt` among those edits, or `null` when none match) |
 | `delete(input)` | `deleteVoxelUpdates` | `dryRun`, `edits` and `chunks` (removed by this call, or in a dry run what matches), and `complete` |
 | `deleteUntilComplete(input, { maxCalls? })` | `deleteVoxelUpdates`, called again until `complete` | `dryRun`, the summed `edits` and `chunks`, `calls`, and `complete` |
 
@@ -1084,11 +1146,41 @@ if (!done.complete) {
   edits from more than 2,048 chunks. A hub that mirrors the world reads it again after a
   removal that large.
 
-**Keeping a region current with `since`.** Pass `voxels.listByDistance` the newest
-`createdAt` you have read, less a few seconds. An edit's `createdAt` is the time it was
-taken, and it becomes readable a moment later, so a read from exactly the newest time can
-miss an edit taken just before it and stored just after. Reading the overlap again returns
-edits you already hold.
+**Keeping a region current with `since`.** Read the region once without `since`. From then
+on, pass `voxels.listByDistance` the `completeThrough` of your last read as `since`, and
+add no margin of your own (18.44.0, Application API v2.97.0).
+
+```ts
+let page = await game.voxels.listByDistance({ appId, lowChunk, highChunk });
+let since = page.completeThrough;
+
+// Later: only what changed. The edits dated at or after `since` come again; you hold them.
+page = await game.voxels.listByDistance({ appId, lowChunk, highChunk, since: since ?? ownSince() });
+since = page.completeThrough ?? since;
+```
+
+- **`completeThrough` is the time up to which the read is complete.** Every edit of the
+  region dated earlier was readable when the read began, so no edit dated earlier can
+  appear later. It moves on while nobody edits, so a read of an unchanged region returns
+  nothing.
+- **For a read of several pages,** send every page with the same `since` and keep the first
+  page's `completeThrough`.
+- **Against an Application API before v2.97.0, `completeThrough` is `null` and the read
+  works as before.** The first read asks for the field. An older API refuses a field it
+  does not have, so the client asks again once without it, and asks without it for the rest
+  of its lifetime: one extra request, once. There, pass the newest `createdAt` you have
+  read, less a few seconds (`ownSince()` above): an edit's `createdAt` is taken before the
+  edit becomes readable, so a read from exactly the newest time can miss an edit dated just
+  before it and stored just after.
+- **`voxels.count` needs Application API v2.97.0 from 18.44.0 on.** It selects
+  `newestCreatedAt`. Against an older API it fails with HTTP 400.
+- **A voxel write can be refused `PLATFORM_BUSY` (Application API v2.97.0).** An edit
+  recorded through the Application API (`voxels.update`, `chunks.update`, an applied
+  `voxels.rollback`) is readable within 5 seconds of its `createdAt`, or it is refused and
+  nothing is written. `platformBusyOf(err)` reads the refusal, with the wait the API names.
+  Send the write again after that wait; for a rollback, roll back a shorter window. The SDK
+  does not send a write again by itself, except the World Stores `ChunkStore`, whose
+  write-back already retries a busy platform.
 
 | What happened | Does a read with `since` show it? |
 | --- | --- |
@@ -1357,6 +1449,25 @@ exec.onReconnect((host) => console.log('moved to', host));
     else throw e;
   }
   ```
+- A hub whose own start failed is answered `Unavailable` with a message that starts
+  `START_FAILED: ` (18.44.0, hub servers on ck-exec 0.28.0): `err.startFailed` is true. The
+  hub's `spawn` or `load` returned an error, trapped, or ran out of fuel or time, and the
+  platform holds the hub back: no start is tried before the hold ends, and each failed
+  start doubles the hold, from 5 seconds up to an hour by default. Calling again at once
+  does not help, and the SDK never sends a call again for this refusal. Every other
+  `Unavailable` is the platform's (a hub being placed, an app at its limit, no host) and is
+  worth calling again shortly.
+
+  ```ts
+  try {
+    await exec.call('arena', 'index', 'join');
+  } catch (e) {
+    if (e instanceof CrowdyExecError && e.startFailed) {
+      // The hub is down in its own code. Tell the operator; do not loop on it.
+      report(e.message);
+    } else throw e;
+  }
+  ```
 - When the host goes away, the connection asks for a host again, reconnects and renews every
   subscription; a call caught by it, or answered `Moved`, is tried once more.
 - `ExecConnection.open(gatewayUrl, token)` connects with a connect token you already have
@@ -1371,6 +1482,23 @@ exec.onReconnect((host) => console.log('moved to', host));
   `endpointStats(appId, { nodeType, sinceMinutes })`, calls per endpoint by outcome (`calls`,
   `appErrors`, `busy`, `denied`, `deadlineExceeded`, `otherErrors`) with latency over
   `timedCalls` (default the last 60 minutes, at most 7 days).
+- Hubs that cannot start (18.44.0, Application API v2.97.0, hub servers on ck-exec 0.28.0):
+  `status(appId).heldBack` says how many of the app's instances the platform is holding
+  back because their start failed or they crash in a loop (`count`), how many deleted
+  players' erasures wait on one (`erasuresWaiting`), and the first ten (`instances`, each
+  with its `reason`, `since`, `startFailures`, and `nextStartAt`). Read it at the start of a
+  run. `instances(appId, { heldBack: true })` lists every held-back instance, and
+  `instances(appId, { nodeType, key })` one node type or one instance, so an app with
+  thousands of instances is not read whole to find one. Each instance has `heldBack` (the
+  reason, starting `START_FAILED: ` for a start that failed in the app's own code or saved
+  state), `heldBackSince`, `startFailures`, `nextStartAt`, and `erasuresWaiting`, and what
+  its last start and snapshot cost: `lastStartFuel` against `lastStartFuelLimit`,
+  `lastSnapshotFuel` against `fuelPerCall`, and `lastSnapshotBytes`. A deploy that changes
+  the node type, or `restartType(appId, nodeType)`, ends the hold at once. `logs(appId)`
+  also carries the platform's own lines about an instance: an error line starting
+  `START_FAILED: ` at the first failed start and at most once an hour after, and an info
+  line when it starts again. From 18.44.0 `status` and `instances` need Application API
+  v2.97.0; the new fields are `null` from hub servers before ck-exec 0.28.0.
 - The organization's compute ceiling (18.41.0, Application API v2.88.0):
   `orgComputeCeiling(orgId)` reads what each of the organization's apps may run in one
   datacenter once the organization is funded. It needs `view_compute_diagnostics` on the
@@ -1537,6 +1665,8 @@ and server-side workers (the Cloudflare Workers runtime and Vercel's Edge Runtim
 | `refresh({ appId, gameTokenId, currentServer? })` | `refreshFleetSession` | The same token and `gameTokenId`, with `expiresAt` moved to 24 hours from now |
 | `close({ appId, gameTokenId })` | `closeFleetSession` | `true` when a session was ended |
 | `list(orgId, { appId? })` | `fleetSessions` | The organization's open sessions (18.42.0, Application API v2.95.0): each one's `gameTokenId`, `appId`, `orgTokenId`, `maxPlayers`, `openedAt`, `refreshedAt`, and `expiresAt` |
+| `playerChanges({ appId, userIds, since? })` | `playerChanges` | When each named player's teams and channels, contacts and blocks, communication settings, and app state last changed, and `asOf`, the `since` of your next call (18.44.0, Application API v2.97.0) |
+| `readPlayer({ appId, token, what? })` | `myTeams`, `myChannels`, `myContacts`, `myBlocks`, `userAppState`, and on request `myCommSettings`, as one query | One player's `teams`, `channels`, `contacts`, `blocks`, and `appState`, read with that player's token in one request (18.44.0) |
 
 - **One org token owns a session.** `refresh` and `close` work with the org token that
   opened the session. Another org token of the same organization gets `NOT_FOUND` from
@@ -1645,7 +1775,9 @@ about 6 seconds after the carry ended, so `released` may fire late or never. Aft
 crossing, `UNAUTHORIZED` on the previous server's next send for the player is the sign that
 the other session carries them. For a few milliseconds after a crossing, and rarely for up
 to about 5 seconds, the previous session's sends for the player are still accepted, which
-is why your server stops sending before it hands the player off.
+is why your server stops sending before it hands the player off. From 18.44.0, on realtime
+servers v0.52.0, that refusal names the player: see
+[A refusal names the player it is for](#a-refusal-names-the-player-it-is-for).
 
 ### A refreshed token replaces the old one with no gap
 
@@ -1744,7 +1876,9 @@ From 18.41.0 the session makes one report for the player, the actor, and the pla
 - **A report needs a verified refusal** whose sequence number only that keepalive used in
   the last 3 seconds. The sequence number is one byte shared by everything the session
   sends, so a session that sends more than about 85 messages a second makes no report, and
-  `keepalivesRefused` still counts.
+  `keepalivesRefused` still counts. From 18.44.0, on realtime servers v0.52.0, the refusal
+  names its player and the session's send rate no longer matters: see
+  [A refusal names the player it is for](#a-refusal-names-the-player-it-is-for).
 - **Access that is removed** takes effect at the player's next token refresh, at most 30
   minutes later, as it does for updates.
 - **Unchanged:** apps where every region is open, paused apps, an idle player's first
@@ -1791,7 +1925,9 @@ The `genericError` handler receives a refused send and two more arguments: `veri
 `keepalive` (true when the refusal answers a keepalive; see
 [A refused keepalive is reported once](#a-refused-keepalive-is-reported-once)). A refusal is
 3 bytes: the message type, the sequence number of the send, and a code. It names no player,
-so match its sequence number against the numbers your sends resolved with.
+so match its sequence number against the numbers your sends resolved with. From 18.44.0, a
+realtime server on v0.52.0 sends the session a refusal that names its player:
+[A refusal names the player it is for](#a-refusal-names-the-player-it-is-for) covers it.
 
 - **`verified` is true for a refusal that arrived inside a bundle the session verified with
   the fleet token.** Realtime servers from v0.50.3 send a fleet session every refusal that
@@ -1826,6 +1962,233 @@ Three other outcomes of a send are not `UNAUTHORIZED`:
 - **A player over their message budget** gets no answer. The message is dropped.
 - **A player whose token expired** gets `TOKEN_EXPIRED`, then `released` with reason 2.
 - **A paused app** gets `APP_PAUSED`.
+
+### A refusal names the player it is for
+
+From 18.44.0 a session asks the realtime servers to name the player in every refusal. A
+realtime server on v0.52.0 or later then sends each refusal in 11 bytes: the 3 bytes above,
+followed by the `gameTokenId` that the refused message carried. Realtime servers v0.52.0 is
+coming: as of December 2, 2026, it is on no tier. A server before v0.52.0 ignores the
+request and sends 3 bytes, and the session handles those exactly as 18.43.0 does.
+
+The `sendRefused` handler receives each named refusal that the session verified:
+
+```ts
+const fleet = new FleetSession({
+  session,
+  handlers: {
+    sendRefused: ({ playerGameTokenId, userId, sequence, code, carried, heartbeat }) => {
+      if (code === 'UNAUTHORIZED' && carried) roster.checkCarry(playerGameTokenId);
+      if (code === 'TOKEN_EXPIRED') roster.refreshToken(playerGameTokenId);
+    },
+  },
+});
+```
+
+| Field | Meaning |
+| --- | --- |
+| `playerGameTokenId` | The id the refused message named: the player's |
+| `userId` | The player's user id when the session holds the player and knows it, otherwise `null` |
+| `sequence` | The sequence number the refused send resolved with |
+| `code` | The error code, as `genericError` names it: `'UNAUTHORIZED'`, `'TOKEN_EXPIRED'`, `'APP_PAUSED'`, and the others |
+| `carried` | `true` when the session counted the player as carried at the moment the refusal arrived |
+| `heartbeat` | `true` when the refused message was a heartbeat |
+
+- **The name comes from the refusal.** The session reads the player from the refusal's last
+  8 bytes and no longer infers it from the sequence number, so a session that sends hundreds
+  of messages a second still learns which player each refusal is for.
+- **`UNAUTHORIZED` for a player the session counts as carried** is how a busy server learns
+  that the realtime server no longer carries the player here when `FLEET_RELEASED` was
+  lost. The table in the section above lists the other causes of `UNAUTHORIZED`. A carry's
+  answer is always verified, so carry the player again if your server should still serve
+  them. A carry takes the player from any other session that carries them.
+- **A heartbeat refused `UNAUTHORIZED` makes the not-present report** for the player, the
+  actor, and the place, once, as in
+  [A refused keepalive is reported once](#a-refused-keepalive-is-reported-once). It does not
+  reach `sendRefused`, with one exception: when the player's heartbeats under that sequence
+  number were for more than one actor or place, the session cannot tell which was refused,
+  and `sendRefused` receives it with `heartbeat` true. The report means one of two things,
+  and the refusal does not say which: the player has no access at that place, or the
+  realtime server no longer carries the player in this session.
+- **A refusal of the session's own message** carries id 0: a carry, a release, its
+  capabilities, or its own heartbeat. It reaches `genericError` and makes no report.
+- **`genericError` still receives every refusal.** For a named refusal that verified it
+  gets a fourth argument, `player`: the id the refusal names, or `null` for the session's
+  own message. For a 3-byte refusal the session calls it with three arguments, as before.
+- **A refusal that did not verify names no player.** A named refusal that arrives alone
+  has no signature, so anyone who can reach the session's socket could have sent it with
+  any id. The session reads nothing from that id: `genericError` is called with `verified`
+  false and three arguments, exactly as for a 3-byte refusal, and nothing reaches
+  `sendRefused` or `notPresent`. When `player` is given, the realtime server signed it.
+- **The session changes nothing on a refusal.** It carries nobody again and releases
+  nobody. Your code decides.
+- **A 3-byte refusal can still arrive from a v0.52.0 server.** The server holds a session's
+  capabilities from the moment they arrive. After a connect, a move, or a refresh, a
+  refusal that is sent before they arrive is 3 bytes. The session reads both forms at any
+  time, and a refusal of any other length is dropped and counted (`malformed`).
+- **To keep 3-byte refusals**, pass `namedRefusals: false` to `FleetSession`, or call
+  `fleet.setNamedRefusals(false)`.
+
+`fleet.stats()` counts named refusals in `namedRefusalsReceived` (verified or not), the
+reports in `sendRefusalsNamed`, the reports for a player the session no longer held in
+`sendRefusalsNotCarried`, and verified refusals of the session's own messages in
+`ownSendsRefused`.
+
+To match a named refusal to the message it refuses, the session keeps a record of each send
+for 3 seconds. It keeps no more for one sequence number than a session whose players all
+send at their budget can reach, so its memory is bounded whatever your send rate. Past
+that, the oldest records go and `sendRecordsDropped` counts them: a refusal of such a send
+still names its player, and is no longer known to be a heartbeat's.
+
+### A notice tells you when a carried player changed
+
+From 18.44.0 a session also asks to be told when something about a player it carries
+changes. A realtime server on v0.52.0 or later sends the session a notice when the
+Application API reports a change to a carried player, and the `playerChanged` handler
+receives it. A server before v0.52.0 sends no notice.
+
+```ts
+const fleet = new FleetSession({
+  session,
+  handlers: {
+    playerChanged: ({ playerGameTokenId, userId, what }) => {
+      if (what.groups) roster.rereadTeamsAndChannels(playerGameTokenId);
+      if (what.contacts) roster.rereadContactsAndBlocks(playerGameTokenId);
+      if (what.comm) roster.rereadCommunicationSettings(playerGameTokenId);
+      if (what.appState) roster.rereadAppState(playerGameTokenId);
+    },
+  },
+});
+```
+
+| Field | What changed for the player |
+| --- | --- |
+| `what.groups` | Teams and channels: memberships and roles |
+| `what.contacts` | Contacts and blocks |
+| `what.comm` | Communication settings |
+| `what.appState` | App state |
+| `what.raw` | The byte as the server sent it. Its four high bits are reserved, and the session passes on any that a later server sets |
+
+`playerGameTokenId` is the id the session holds the player under, and `userId` is the
+player's user id once a carry's answer has named it.
+
+- **A notice says what kind of thing changed.** It does not say who changed it or what the
+  new value is. Read what the flags name again from the Application API, with the player's
+  token: `api.fleetSessions.readPlayer({ appId, token, what })` takes the notice's `what`
+  and sends the reads as one request. The session reads nothing again by itself.
+- **A notice is a hint, and it can be lost.** It is one datagram with no acknowledgement.
+  The server also sends none for a change that lands during a crossing or before the
+  session's capabilities arrive. Keep a slow re-read of each player as a backstop.
+- **A player gets at most one notice a second.** Changes that follow within the second
+  arrive merged in one notice. A change to contacts, blocks, or communication settings is
+  told twice, 2 seconds apart, with both `contacts` and `comm` set, because the realtime
+  servers are told only that one of the two changed.
+- **Which changes are told.** Contacts, blocks, and communication settings are told by
+  every realtime server on v0.52.0. Teams, channels, and app state are not told as of
+  Application API v2.97.0: `fleetSessions.playerChanges` answers those, and every other
+  change, in one read. See
+  [Keep your copy of each player current with one read every few seconds](#keep-your-copy-of-each-player-current-with-one-read-every-few-seconds).
+- **A notice does not end a carry.** A player who is disabled, deleted, or signed out still
+  reaches the `released` handler.
+- **A notice for a player the session does not hold** is counted and not delivered
+  (`playerNoticesIgnored` in `fleet.stats()`; `playerNoticesReceived` counts every notice).
+- **A notice is data out.** The platform meters each one as it meters every datagram the
+  session is sent. To receive none, pass `playerNotices: false` to `FleetSession`, or call
+  `fleet.setPlayerNotices(false)`.
+
+### Keep your copy of each player current with one read every few seconds
+
+A game server keeps a copy of a few things about each player it carries: the player's teams
+and channels, contacts and blocks, and app state. From 18.44.0, with Application API
+v2.97.0, `fleetSessions.playerChanges` answers when each of those last changed for up to
+1,000 players in one call, so your server reads a thing again only when it changed.
+
+```ts
+// At start, and now and then as a full check: no `since`.
+let { asOf, players } = await api.fleetSessions.playerChanges({ appId, userIds: roster.userIds() });
+
+// Every few seconds: only the players with a change since the last answer.
+({ asOf, players } = await api.fleetSessions.playerChanges({ appId, userIds: roster.userIds(), since: asOf }));
+
+for (const change of players) {
+  const held = roster.timesOf(change.userId);
+  const what = {
+    groups: change.groupsChangedAt !== held.groupsChangedAt,
+    contacts: change.contactsChangedAt !== held.contactsChangedAt,
+    appState: change.appStateChangedAt !== held.appStateChangedAt,
+  };
+  if (!what.groups && !what.contacts && !what.appState) continue; // answered again, nothing new
+
+  // One request, sent with the player's own token, reads what changed.
+  const read = await api.fleetSessions.readPlayer({ appId, token: roster.tokenOf(change.userId), what });
+  roster.apply(change, read);
+}
+```
+
+| Time in the answer | What changed | `readPlayer` reads it with | Into |
+| --- | --- | --- | --- |
+| `groupsChangedAt` | Teams and channels: memberships, bans, roles, and the teams and channels themselves | `what.groups` | `teams`, `channels` |
+| `contactsChangedAt` | Contacts and blocks | `what.contacts` | `contacts`, `blocks` |
+| `commChangedAt` | Communication settings | `what.comm` | `commSettings` |
+| `appStateChangedAt` | App state | `what.appState` | `appState` (`null` when the player has none) |
+
+- **Pass the last answer's `asOf` as `since`.** `asOf` is 30 seconds behind the read, so a
+  change that was being saved during one call is in the next. A change is therefore
+  answered more than once: compare each time with the one you hold, and read again only
+  when it differs.
+- **A player who is missing from the answer is unchanged.** The answer leaves out a player
+  with nothing changed since `since`, a player for whom nothing has changed in this app
+  yet, and an id that is not a player of this app. A time is `null` until that thing first
+  changes.
+- **Compare the times with each other and with `since`, never with your own clock.** They
+  are the database's clock, to the millisecond.
+- **`readPlayer` is one HTTP request.** The reads are fields of one query. The request
+  carries the player's app token and not your client's org token, which the client keeps.
+  Without `what` it reads teams, channels, contacts, blocks, and app state. The
+  communication settings are read only with `comm: true`. It needs no newer Application
+  API than the single reads.
+- **Use the notice and the read together.** On realtime servers v0.52.0, a `playerChanged`
+  notice arrives within milliseconds of a change to contacts, blocks, or communication
+  settings: pass its `what` to `readPlayer` as it is. A notice can be lost, and as of
+  Application API v2.97.0 no notice is sent for teams, channels, or app state, so keep
+  calling `playerChanges`. On older realtime servers `playerChanges` is the one way to hear
+  of a change.
+- **Who calls it.** An org token with the scope `fleet:session` whose organization owns the
+  app, or an admin of that organization with a session that holds `manage_players`. Fleet
+  sessions do not have to be switched on. More than 1,000 ids in one call is refused before
+  any request (`PLAYER_CHANGES_MAX_USER_IDS`).
+- **Against an Application API before v2.97.0** `playerChanges` fails with HTTP 400
+  (`CrowdyHttpError`). Keep your periodic re-read of each player there.
+
+### See what your servers call with your org tokens
+
+From 18.44.0, with Application API v2.97.0, `usage.orgTokenOperations` answers what your
+servers called with your organization's org tokens between two times: for each operation,
+the calls and how many of them were answered with an error. It takes a person's session
+with `view_usage`, so call it from your own tooling and not from a game server.
+
+```ts
+const lastHour = await admin.usage.orgTokenOperations(orgId, { from: '1h' });
+for (const row of lastHour.rows) console.log(row.operationName, row.calls, row.errors);
+
+// One org token, one app, a row for each minute (a window of 24 hours at most).
+await admin.usage.orgTokenOperations(orgId, { from: '15m', orgTokenId, appId, perMinute: true });
+```
+
+- **A row is one operation** (`mintManagedPlayerToken`, `openFleetSession`,
+  `refreshFleetSession`, `execConnectAsServer`, `fleetSessions`, and so on), by the root
+  field called. With `perMinute`, a row is one operation in one minute, and `minute` is the
+  start of that minute.
+- **`calls` counts calls answered, with a result or an error.** `errors` counts those
+  answered with an error. Both are decimal strings.
+- **Counts arrive within seconds.** They are kept by the minute and written every five
+  seconds. Counting began with Application API v2.97.0.
+- **`truncated: true`** means there were more rows than one answer carries: ask for a
+  shorter window.
+- **The calls a server makes with a player's app token are not here.** Read
+  `usage.appGraphqlOperations(orgId, appId, since, limit, to)` for the app. From 18.44.0
+  each of its rows has `calls`, the calls that succeeded; `totalOps` is kept and counts
+  each call twice. That call needs Application API v2.97.0 from 18.44.0 on.
 
 ### The session refreshes before it expires, and follows a move
 

@@ -297,6 +297,20 @@ export class BinaryRelayTransport {
     return { ...this.sendStats };
   }
 
+  /**
+   * What a log line or `JSON.stringify` shows of the relay: where it connects, the app and
+   * whether it is ready. Never the socket (its subprotocol carries the app token) or the
+   * signing context (which holds the token's bytes).
+   */
+  toJSON(): Record<string, unknown> {
+    return { url: this.url, appId: this.appId, ready: this.signContext !== null };
+  }
+
+  /** @internal Node's `console.log` and `util.inspect` show {@link toJSON}, never the token. */
+  [Symbol.for('nodejs.util.inspect.custom')](): string {
+    return `BinaryRelayTransport ${JSON.stringify(this.toJSON())}`;
+  }
+
   /** True when the socket is open and the `ready` handshake completed. */
   isReady(): boolean {
     return (
