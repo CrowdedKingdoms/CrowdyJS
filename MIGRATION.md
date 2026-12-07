@@ -133,10 +133,10 @@ lets a game show the wait:
 
 | New | What it does |
 | --- | --- |
-| `signInQueueOf(error)` | Reads a refused sign-in's `ticket`, `place`, `estimatedWaitMs`, `line`, `retryAfterMs` and `newChallenge`; `null` for any other error. `platformBusyOf` is unchanged |
-| `queueTicket` on `portal.exchangeManagedPlayerAssertion` and `portal.signInWithMinecraft` | Sends the ticket with the next try. Sent only when you give one |
-| `portal.signInQueue(tickets)` | Up to 1,000 tickets' places in one call, for a server that holds many waiting players |
-| `waitInSignInLine(signIn, options)` | Tries, reports the place (`onPlace`), waits the time the platform asked, and tries again with the ticket |
+| `signInQueueOf(error)` | Reads a refused sign-in's `ticket`, `place`, `estimatedWaitMs`, `line`, `retryAfterMs` and `newChallenge`; `null` for any other error, and for a ticket that is not a string of 1 to 512 characters (`QUEUE_TICKET_MAX_CHARS`). `platformBusyOf` is unchanged |
+| `queueTicket` and `signal` on `portal.exchangeManagedPlayerAssertion` and `portal.signInWithMinecraft` | Sends the ticket with the next try. Sent only when you give one that can be a ticket. `signal` ends the request and is never sent |
+| `portal.signInQueue(tickets)` | Up to 1,000 tickets' places in one call, for a server that holds many waiting players. An entry that cannot be a ticket is answered `expired` without being sent; the answer is checked to be one place for each ticket |
+| `waitInSignInLine(signIn, options)` | Tries, reports the place (`onPlace`, which may be `async`), waits the time the platform asked (200 ms at least, 30 seconds at most), and tries again with the ticket. Each try is handed a `signal` |
 
 **What needs which Application API.** A sign-in that is given no `queueTicket` sends exactly
 what 18.44.1 sent. `portal.signInQueue`, and a sign-in that sends a ticket, need v2.99.0;
@@ -146,6 +146,11 @@ only v2.99.0 or later hands a ticket out, so a ticket never reaches an older API
 against an API that does not name the line, except for a sign-in held by the check of a
 Minecraft account, which reads `MOJANG`. `portal.signInQueue` does not answer a line in this
 release.
+
+**A sign-in with a ticket, against an Application API before v2.99.0,** is sent once more
+without the ticket. That API refuses the field in a text that repeats the request; the SDK
+drops that refusal and gives you the second answer. Only an environment taken back to an
+older release while clients hold tickets meets this.
 
 **The line is switched on or off for a whole environment.** While it is off, no place
 arrives: `signInQueueOf` answers `null`, `waitInSignInLine` waits on a busy answer as the

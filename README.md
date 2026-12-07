@@ -428,11 +428,11 @@ otherwise:
 
 | Field | Meaning |
 | --- | --- |
-| `ticket` | Send it as `queueTicket` with the next try of the same sign-in |
+| `ticket` | Send it as `queueTicket` with the next try of the same sign-in. A string of 1 to 512 characters; a refusal whose ticket is anything else reads as `null` |
 | `place` | How many sign-ins are ahead |
 | `estimatedWaitMs` | The wait until its turn, estimated when the refusal was made |
-| `line` | Which line holds the sign-in: `TIER` (the platform is admitting sign-ins as fast as it can), `ORGANIZATION` (your organization is at its own sign-ins a minute), `MOJANG` (Minecraft's own sign-in service is slow), or `null` when the Application API does not say |
-| `retryAfterMs` | When to try again; wait `retryWaitMs` of it |
+| `line` | Which line holds the sign-in: `TIER` (the platform is admitting sign-ins as fast as it can), `ORGANIZATION` (your organization is at its own sign-ins a minute), `MOJANG` (Minecraft's own sign-in service is slow), or `null` when the Application API does not say. Always a short upper-case word or `null` |
+| `retryAfterMs` | When to try again; wait `retryWaitMs` of it, and at least 200 ms |
 | `newChallenge` | `signInWithMinecraft` only: `true` when the next try needs a new server id |
 
 **Let the SDK wait** with `waitInSignInLine`. You give it a function that makes one try of
@@ -443,7 +443,8 @@ again with the ticket, until the player is in:
 import { waitInSignInLine } from '@crowdedkingdoms/crowdyjs';
 
 const access = await waitInSignInLine(
-  ({ queueTicket }) => game.portal.exchangeManagedPlayerAssertion({ appId, assertion, queueTicket }),
+  ({ queueTicket, signal }) =>
+    game.portal.exchangeManagedPlayerAssertion({ appId, assertion, queueTicket, signal }),
   {
     onPlace: ({ place, estimatedWaitMs, line }) => showWait(place, estimatedWaitMs, line),
     signal: leftTheScreen.signal, // stops the wait
@@ -452,9 +453,16 @@ const access = await waitInSignInLine(
 );
 ```
 
-- It never tries sooner than the platform asked, and waits at most 30 seconds on one answer.
+- **How long it waits on one answer:** what the platform asked, never less than 200 ms
+  (`SIGN_IN_LINE_MIN_WAIT_MS`) and never more than 30 seconds. The platform's longest hints
+  are about 33 seconds, so a try can come back up to 3 seconds before the platform asked.
+  That try is told to wait again and keeps its place.
+- **Pass `signal` on to your sign-in.** Each try is handed one that ends when yours aborts
+  and when `maxWaitMs` has passed, so a request in flight does not outlast the wait.
 - `onPlace` receives `place: null` when the platform is busy and named no place (a line that
-  is full, or the line switched off). The helper waits on that answer too.
+  is full, or the line switched off). The helper waits on that answer too. It may be an
+  `async` function: the helper waits for it, and an error it throws stops the wait and is
+  thrown to you.
 - Any other refusal is thrown at once, as it is: `ASSERTION_REJECTED`, `RATE_LIMITED`, the
   player gate's refusals. Waiting does not help those.
 - When `maxWaitMs` would be passed it throws the last busy refusal, so `signInQueueOf` still
@@ -467,12 +475,12 @@ A Minecraft sign-in asks for a new server id only when it is told to:
 
 ```ts
 let challenge;
-const access = await waitInSignInLine(async ({ queueTicket, newChallenge }) => {
+const access = await waitInSignInLine(async ({ queueTicket, newChallenge, signal }) => {
   if (newChallenge) {
     challenge = await game.portal.minecraftChallenge(appId);
     await joinThroughMojang(challenge.serverId); // the Minecraft client's own session join
   }
-  return game.portal.signInWithMinecraft({ ...player, serverId: challenge.serverId, queueTicket });
+  return game.portal.signInWithMinecraft({ ...player, serverId: challenge.serverId, queueTicket, signal });
 }, { onPlace });
 ```
 
@@ -483,23 +491,40 @@ no sign-in, needs no credential, and costs the platform far less than a sign-in:
 
 ```ts
 // Once a second, for every player your server keeps waiting.
-const tickets = waiting.map((player) => player.queueTicket);
-const places = await client.portal.signInQueue(tickets);
+const asked = [...waiting];                               // players come and go while the call is away
+const places = await client.portal.signInQueue(asked.map((player) => player.queueTicket));
 places.forEach((at, i) => {
-  const player = waiting[i];
+  const player = asked[i];
   if (at.ready) signIn(player, player.queueTicket);      // its turn has come: try now, with the ticket
-  else if (at.expired) signIn(player, undefined);        // the ticket is no longer good: try without it
+  else if (at.expired) signIn(player, undefined);        // no ticket, or one no longer good: try without it
   else tell(player, at.place, at.estimatedWaitMs);
 });
 ```
 
 Take each player's first ticket from `signInQueueOf` on the error your server's own mint
-raised, and replace it with the ticket of each later refusal. A string that is no ticket
-answers as an expired one. Reads are counted by network address, and an address that reads
-far more than this is refused `RATE_LIMITED` with `retryAfterMs`.
+raised, and replace it with the ticket of each later refusal.
+
+- **Keep the list you asked with**, as `asked` above. The answer has one place for each
+  entry of that list, in its order.
+- **A player with no ticket is safe in the list.** An entry that cannot be a ticket
+  (`undefined`, an empty string, a string over 512 characters) is answered `expired` without
+  being sent, and the rest are sent in their order. A string the platform does not know
+  answers `expired` too.
+- **The answer is checked.** A list of another length, or an entry that is not a place, is
+  refused whole with a `CrowdyProtocolError`: no place is given to the wrong player.
+- Reads are counted by network address, in tickets. An address that reads far more than
+  once a second is refused `RATE_LIMITED` with `retryAfterMs`. Send only tickets the
+  platform handed your own sign-ins: a string it did not hand out counts for far more.
 
 A try without its ticket keeps its place, so a client that sends none is served in its turn
 as well. The ticket lets the platform skip work, and `signInQueue` needs it.
+
+**An Application API without the line** (one before v2.99.0) has no `queueTicket` field
+and refuses a sign-in that carries one. The SDK then sends that sign-in once more without
+the ticket and gives you the second answer. The first refusal repeats the request, the
+assertion or the joined server id included, so the SDK drops it: it is never thrown or
+logged. Only an environment taken back to an older release while clients hold tickets
+meets this.
 
 ### Token refresh during gameplay
 
