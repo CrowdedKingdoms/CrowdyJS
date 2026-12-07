@@ -223,6 +223,8 @@ test('client exposes the full management + game sub-client surface', async () =>
     'myAuthorizedApps', 'setAppClientSettings',
     // Crowded Kingdoms' own apps only (18.24.0).
     'minecraftChallenge', 'signInWithMinecraft',
+    // The sign-in line (18.45.0).
+    'signInQueue',
   ]);
 
   // Game Kit: the social helpers, and since 18.11.0 typed clients for the ck-exec starter hubs.
