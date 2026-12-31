@@ -1,4 +1,5 @@
 import type { GraphQLClient } from '../client.js';
+import { refusedOnlyForUnknownField, withoutField } from '../schema-floor.js';
 import {
   MeDocument,
   UpdateGamertagDocument,
@@ -133,8 +134,19 @@ export class UsersAPI {
   async playerProfile(
     userId: string,
   ): Promise<PlayerProfileQuery['playerProfile']> {
-    const data = await this.graphql.request(PlayerProfileDocument, { userId });
-    return data.playerProfile;
+    try {
+      const data = await this.graphql.request(PlayerProfileDocument, { userId });
+      return data.playerProfile;
+    } catch (error) {
+      if (!refusedOnlyForUnknownField(error, 'PlayerProfile', 'isAgent')) throw error;
+      const fallback = await this.graphql.request(
+        withoutField(PlayerProfileDocument, 'playerProfile', 'isAgent'),
+        { userId },
+      );
+      return fallback.playerProfile
+        ? { ...fallback.playerProfile, isAgent: false }
+        : null;
+    }
   }
 
   /**
@@ -153,8 +165,17 @@ export class UsersAPI {
       );
     }
     if (userIds.length === 0) return [];
-    const data = await this.graphql.request(PlayerProfilesDocument, { userIds });
-    return data.playerProfiles;
+    try {
+      const data = await this.graphql.request(PlayerProfilesDocument, { userIds });
+      return data.playerProfiles;
+    } catch (error) {
+      if (!refusedOnlyForUnknownField(error, 'PlayerProfile', 'isAgent')) throw error;
+      const fallback = await this.graphql.request(
+        withoutField(PlayerProfilesDocument, 'playerProfiles', 'isAgent'),
+        { userIds },
+      );
+      return fallback.playerProfiles.map((p) => ({ ...p, isAgent: false }));
+    }
   }
 
   /**

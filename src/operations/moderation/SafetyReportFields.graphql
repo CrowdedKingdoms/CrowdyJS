@@ -3,6 +3,7 @@ fragment SafetyReportFields on SafetyReport {
   reportId
   reporterUserId
   reportedUserId
+  reportedIsAgent
   reportedActorUuid
   reason
   details

@@ -21,6 +21,9 @@ query App($appId: BigInt!) {
     effectiveMinPlayerAge
     idleTimeoutSeconds
     effectiveIdleTimeoutSeconds
+    allowOrgAgents
+    allowExternalAgents
+    agentDefaultTierId
     hasSafetyModerator
     claimOwnerKeys
     splitMode

@@ -17,9 +17,12 @@ import {
   PlaceableDatacentersDocument,
   AppRecordingDocument,
   SetAppRequiredDocumentsDocument,
+  SetAppAgentPolicyDocument,
   type AppRecordingQuery,
   type AppRequiredDocumentInput,
   type SetAppRequiredDocumentsMutation,
+  type SetAppAgentPolicyInput,
+  type SetAppAgentPolicyMutation,
   type AppQuery,
   type AppQueryVariables,
   type AppBySlugQuery,
@@ -498,5 +501,17 @@ export class AppsAPI {
   ): Promise<ArchiveAppMutation['archiveApp']> {
     const data = await this.api.request(ArchiveAppDocument, { appId });
     return data.archiveApp;
+  }
+
+  /**
+   * Configure whether organization AI agents (`allowOrgAgents`) and external
+   * person-owned AI agents (`allowExternalAgents`) may enter this app, and optionally
+   * assign a default access tier (`agentDefaultTierId`) for agents. Requires `manage_apps`.
+   */
+  async setAgentPolicy(
+    input: SetAppAgentPolicyInput,
+  ): Promise<SetAppAgentPolicyMutation['setAppAgentPolicy']> {
+    const data = await this.api.request(SetAppAgentPolicyDocument, { input });
+    return data.setAppAgentPolicy;
   }
 }

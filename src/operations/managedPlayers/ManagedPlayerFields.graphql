@@ -4,6 +4,7 @@ fragment ManagedPlayerFields on ManagedPlayer {
   externalId
   gamertag
   disambiguation
+  isAgent
   disabled
   createdAt
 }

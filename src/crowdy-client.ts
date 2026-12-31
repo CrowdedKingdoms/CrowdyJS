@@ -53,6 +53,7 @@ import {
 import { PlatformAPI } from './domains/platform.js';
 import { OrganizationsAPI } from './domains/organizations.js';
 import { ManagedPlayersAPI } from './domains/managedPlayers.js';
+import { AgentsAPI } from './domains/agents.js';
 import { FleetSessionsAPI } from './domains/fleetSessions.js';
 import { AppAccessAPI } from './domains/appAccess.js';
 import { BillingAPI } from './domains/billing.js';
@@ -371,6 +372,8 @@ export class CrowdyClient {
   readonly organizations: OrganizationsAPI;
   /** An organization's own players, signed in by the organization (studio admin). */
   readonly managedPlayers: ManagedPlayersAPI;
+  /** AI agent registration, revocable `cka_` credentials, and headless sign-in (`signInAgent`). */
+  readonly agents: AgentsAPI;
   /**
    * Fleet sessions for the organization's own game servers: open, refresh, close and list,
    * with the organization's org token as this client's bearer. For a server the organization
@@ -640,6 +643,7 @@ export class CrowdyClient {
     this.platform = new PlatformAPI(this.graphql);
     this.organizations = new OrganizationsAPI(this.graphql);
     this.managedPlayers = new ManagedPlayersAPI(this.graphql);
+    this.agents = new AgentsAPI(this.graphql, this.portal);
     this.fleetSessions = new FleetSessionsAPI(this.graphql);
     this.appAccess = new AppAccessAPI(this.graphql);
     this.billing = new BillingAPI(this.graphql);

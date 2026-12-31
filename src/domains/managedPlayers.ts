@@ -101,6 +101,8 @@ export interface ManagedPlayerAssertionClaims {
    * the player is refused `TERRITORY_NOT_SUPPORTED`. Checked at each sign-in, not stored.
    */
   region?: string;
+  /** Set true when signing in an org-owned AI agent (omit ageYears and country). */
+  isAgent?: boolean;
 }
 
 /**
@@ -161,7 +163,7 @@ export class ManagedPlayersAPI {
    */
   async list(
     orgId: string,
-    options: { search?: string; first?: number; after?: string } = {},
+    options: { search?: string; first?: number; after?: string; isAgent?: boolean } = {},
   ): Promise<ManagedPlayersQuery['managedPlayers']> {
     const data = await this.api.request(ManagedPlayersDocument, { orgId, ...options });
     return data.managedPlayers;
