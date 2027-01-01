@@ -250,6 +250,7 @@ query MyControllerPolicy($appId: BigInt) {
     friendsScopes
     groupScopes
     publicScopes
+    blockedUserIds
     controllers {
       userId
       gamertag
