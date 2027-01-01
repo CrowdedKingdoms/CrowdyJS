@@ -12,6 +12,8 @@ query Me {
     orgId
     externalId
     userType
+    isAgent
+    agentOwnerUserId
     isSuperAdmin
     ageBracket
     country

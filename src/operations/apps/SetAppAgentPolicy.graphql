@@ -1,0 +1,8 @@
+mutation SetAppAgentPolicy($input: SetAppAgentPolicyInput!) {
+  setAppAgentPolicy(input: $input) {
+    appId
+    allowOrgAgents
+    allowExternalAgents
+    agentDefaultTierId
+  }
+}

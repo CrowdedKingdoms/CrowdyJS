@@ -487,6 +487,11 @@ export {
   type ManagedPlayerAssertionClaims,
 } from './domains/managedPlayers.js';
 export {
+  AgentsAPI,
+  AGENT_CREDENTIAL_PREFIX,
+  type AgentSignInOptions,
+} from './domains/agents.js';
+export {
   FleetSessionsAPI,
   fleetCurrentServer,
   PLAYER_CHANGES_MAX_USER_IDS,

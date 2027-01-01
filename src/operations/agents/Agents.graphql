@@ -1,0 +1,97 @@
+fragment AgentAccountFields on AgentAccount {
+  userId
+  ownerUserId
+  orgId
+  externalId
+  gamertag
+  disambiguation
+  isAgent
+  disabled
+  createdAt
+}
+
+fragment AgentCredentialFields on AgentCredential {
+  agentCredentialId
+  agentUserId
+  ownerUserId
+  orgId
+  label
+  appIds
+  isActive
+  expiresAt
+  lastUsedAt
+  revokedAt
+  createdAt
+}
+
+query MyAgents {
+  myAgents {
+    ...AgentAccountFields
+  }
+}
+
+query MyAgent($userId: BigInt!) {
+  myAgent(userId: $userId) {
+    ...AgentAccountFields
+  }
+}
+
+mutation CreateMyAgent($input: CreateMyAgentInput!) {
+  createMyAgent(input: $input) {
+    ...AgentAccountFields
+  }
+}
+
+mutation UpdateMyAgent($input: UpdateMyAgentInput!) {
+  updateMyAgent(input: $input) {
+    ...AgentAccountFields
+  }
+}
+
+mutation EndMyAgentSessions($userId: BigInt!) {
+  endMyAgentSessions(userId: $userId)
+}
+
+mutation DeleteMyAgent($userId: BigInt!) {
+  deleteMyAgent(userId: $userId)
+}
+
+query AgentCredentials($agentUserId: BigInt!) {
+  agentCredentials(agentUserId: $agentUserId) {
+    ...AgentCredentialFields
+  }
+}
+
+mutation CreateAgentCredential($input: CreateAgentCredentialInput!) {
+  createAgentCredential(input: $input) {
+    credential {
+      ...AgentCredentialFields
+    }
+    secret
+  }
+}
+
+mutation RevokeAgentCredential($agentCredentialId: BigInt!, $endSessions: Boolean) {
+  revokeAgentCredential(agentCredentialId: $agentCredentialId, endSessions: $endSessions)
+}
+
+mutation SignInAgent($input: SignInAgentInput!) {
+  signInAgent(input: $input) {
+    token
+    gameTokenId
+    userId
+    appId
+    expiresAt
+    applicationApiUrl
+    applicationApiWsUrl
+    gameApiUrl: applicationApiUrl
+    gameApiWsUrl: applicationApiWsUrl
+    discoveryUrl
+    launchUrl
+    playerPass
+    runtimeGate {
+      status
+      reason
+    }
+  }
+}

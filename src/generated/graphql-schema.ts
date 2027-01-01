@@ -241,6 +241,29 @@ export type AdmitAppCodeInput = {
   versionRange?: InputMaybe<Scalars['String']['input']>;
 };
 
+/** An AI agent account owned by a verified adult human ("user_agent") or an organization ("org_managed" with isAgent=true). Agents have no email, password, age or country and sign in headlessly for short-lived app tokens. */
+export type AgentAccount = {
+  __typename?: 'AgentAccount';
+  /** When the agent account was created (ISO-8601). */
+  createdAt: Scalars['DateTime']['output'];
+  /** Whether the agent is currently disabled (by its owner, its organization or a platform block). */
+  disabled: Scalars['Boolean']['output'];
+  /** Optional discriminator paired with gamertag to form a unique handle. */
+  disambiguation: Maybe<Scalars['String']['output']>;
+  /** For an org-owned agent, the organization’s external identifier; null for a person-owned agent. */
+  externalId: Maybe<Scalars['String']['output']>;
+  /** Public display name shown in worlds. */
+  gamertag: Maybe<Scalars['String']['output']>;
+  /** Always true: platform-managed AI agent mark. */
+  isAgent: Scalars['Boolean']['output'];
+  /** The owning organization’s id for an org-owned agent; null for a person-owned agent. */
+  orgId: Maybe<Scalars['BigInt']['output']>;
+  /** The adult human owner’s user id for a person-owned agent; null for an org-owned agent. */
+  ownerUserId: Maybe<Scalars['BigInt']['output']>;
+  /** The agent’s Crowded Kingdoms user id (BigInt serialized as a decimal string). */
+  userId: Scalars['BigInt']['output'];
+};
+
 /** Short-lived single-use human decision bound to one tool call and canonical argument hash. */
 export type AgentApproval = {
   __typename?: 'AgentApproval';
@@ -398,6 +421,33 @@ export type AgentCheckpointFile = {
   path: Scalars['String']['output'];
   /** SERVER or CLIENT target. */
   target: Scalars['String']['output'];
+};
+
+/** Metadata for a revocable AI agent sign-in credential (`cka_...`). The plaintext secret is returned once at creation and stored SHA-256 hashed at rest. */
+export type AgentCredential = {
+  __typename?: 'AgentCredential';
+  /** Unique numeric identifier of this credential. */
+  agentCredentialId: Scalars['BigInt']['output'];
+  /** The AI agent user id this credential signs in. */
+  agentUserId: Scalars['BigInt']['output'];
+  /** Optional list of app ids this credential may sign into; null allows any app that admits this agent. */
+  appIds: Maybe<Array<Scalars['BigInt']['output']>>;
+  /** When this credential was created (ISO-8601). */
+  createdAt: Scalars['DateTime']['output'];
+  /** Optional expiration timestamp (ISO-8601); null means no expiry. */
+  expiresAt: Maybe<Scalars['DateTime']['output']>;
+  /** Whether this credential is currently active (not revoked). */
+  isActive: Scalars['Boolean']['output'];
+  /** Human-readable label to distinguish credentials. */
+  label: Maybe<Scalars['String']['output']>;
+  /** When this credential last signed the agent in (ISO-8601). */
+  lastUsedAt: Maybe<Scalars['DateTime']['output']>;
+  /** Owning organization id for an org-owned agent credential; null for a person-owned agent credential. */
+  orgId: Maybe<Scalars['BigInt']['output']>;
+  /** Owning human user id for a person-owned agent credential; null for an org-owned agent credential. */
+  ownerUserId: Maybe<Scalars['BigInt']['output']>;
+  /** When this credential was revoked (ISO-8601); null if active. */
+  revokedAt: Maybe<Scalars['DateTime']['output']>;
 };
 
 /** Stable safe error envelope carried inside tool/run events. Branch on code, never message. */
@@ -904,7 +954,7 @@ export type AgentToolResultEnvelope = {
   toolCallId: Scalars['String']['output'];
 };
 
-/** The interval a free allowance resets on and a dimension is rounded over. Every dimension is billed as its period aggregate crosses each whole cent, within about a minute of the usage arriving; the development quota is MONTH. */
+/** The interval a free allowance resets on and a dimension is priced over. Every dimension is billed on its period aggregate in micro-USD, not rounded up to a cent, within about a minute of the usage arriving; the development quota is MONTH. */
 export enum AllowancePeriod {
   Day = 'DAY',
   Hour = 'HOUR',
@@ -922,9 +972,43 @@ export type AllowancePoolSettings = {
   pooledNow: Scalars['Boolean']['output'];
 };
 
+/** The tier's limit on calls that are not metered: an organization's server's calls that name no app, and a person's organization and account calls. Metered calls are never limited by it. */
+export type ApiCallLimit = {
+  __typename?: 'ApiCallLimit';
+  /** Calls a minute that are not metered, for an organization's servers, for its people and for a person, where an operator has not given the organization its own number. */
+  callsPerMinute: Scalars['Int']['output'];
+  /** Whether the limit is on. Off, no call is counted or refused by it. */
+  enabled: Scalars['Boolean']['output'];
+  /** Why it was last changed. Null when it never was. */
+  reason: Maybe<Scalars['String']['output']>;
+  /** Whether the tier's shared store answered this instance the last time it counted. False: this instance counts in its own memory, so the tier lets through the number once for each instance. */
+  sharedStore: Scalars['Boolean']['output'];
+  /** When it was last changed. */
+  updatedAt: Scalars['DateTime']['output'];
+};
+
+/** How a call to the Application API is measured for billing on this tier. From sentFrom, data out is the body of each answer as it was sent, data in is the body of each request as it arrived, and compute time is the time a resolver ran without the time it waited for a turn or for a database connection. Before sentFrom, and while it is null, an answer is measured from the value its resolver returned, which is fewer bytes than were sent for many answers and more for some. */
+export type ApiUsageMeasure = {
+  __typename?: 'ApiUsageMeasure';
+  /** Whether a call made now is billed as it was sent (sentFrom is set and has come). */
+  billedAsSentNow: Scalars['Boolean']['output'];
+  /** Calls recorded in a minute that starts on or after this instant are billed as they were sent. Null: no date is set. */
+  sentFrom: Maybe<Scalars['DateTime']['output']>;
+  /** Whether a call an organization's server makes now, naming an app, is billed (serverCallsFrom is set and has come). */
+  serverCallsBilledNow: Scalars['Boolean']['output'];
+  /** A call that one of an organization's own servers makes with an org token, and that names an app, is that app's usage. Such calls recorded in a minute that starts on or after this instant are billed like a player's call, as they were sent. Before it, and while it is null, they are recorded and not billed. Reads of an app's stored voxel edits are billed whatever this says. */
+  serverCallsFrom: Maybe<Scalars['DateTime']['output']>;
+};
+
 /** A publishable application (game/experience) owned by an organization. Its discoverability is controlled by visibility and its lifecycle by status. */
 export type App = {
   __typename?: 'App';
+  /** Optional access tier id automatically granted to AI agents entering this app instead of the standard free default tier; null uses the standard default tier. Set via setAppAgentPolicy (manage_apps). */
+  agentDefaultTierId: Maybe<Scalars['BigInt']['output']>;
+  /** Whether external person-owned AI agents (user_agent) may enter this app. False by default; configured via setAppAgentPolicy (manage_apps). */
+  allowExternalAgents: Scalars['Boolean']['output'];
+  /** Whether the owning organization’s own AI agents (org_managed with isAgent=true) may enter this app. False by default; configured via setAppAgentPolicy (manage_apps). */
+  allowOrgAgents: Scalars['Boolean']['output'];
   /** Unique numeric identifier of the app (primary key). */
   appId: Scalars['BigInt']['output'];
   /** Whether the fleet session that carries a player is told when that player's app state is written (a player-changed notice with what 8). False unless the app turned it on: a notice does not say who wrote, so a game server would be told of its own saves. playerChanges answers appStateChangedAt either way. Set with updateApp (manage_apps). */
@@ -1223,6 +1307,113 @@ export type AppMarketplaceFilterInput = {
   query?: InputMaybe<Scalars['String']['input']>;
 };
 
+/** App-scoped role assignments held by one organization member on a single app. */
+export type AppMemberRoleAssignment = {
+  __typename?: 'AppMemberRoleAssignment';
+  /** Numeric id of the app these role assignments apply to. */
+  appId: Scalars['BigInt']['output'];
+  /** The member's public gamertag disambiguation suffix, if set. */
+  disambiguation: Maybe<Scalars['String']['output']>;
+  /** The member's public gamertag, if set. */
+  gamertag: Maybe<Scalars['String']['output']>;
+  /** Numeric id of the organization owning the app. */
+  orgId: Scalars['BigInt']['output'];
+  /** Custom app-scopable organization roles assigned to this member on this app. */
+  roles: Array<OrgRole>;
+  /** Numeric user id of the organization member. */
+  userId: Scalars['BigInt']['output'];
+};
+
+/** An immutable audit entry recorded whenever a player has their app access suspended, unsuspended, revoked, or unrevoked. */
+export type AppModerationAction = {
+  __typename?: 'AppModerationAction';
+  /** Action taken: "suspend", "unsuspend", "revoke", or "unrevoke". */
+  action: Scalars['String']['output'];
+  /** Unique numeric id of this moderation audit entry. */
+  actionId: Scalars['BigInt']['output'];
+  /** Origin of the action: "user" (moderator/admin via API), "exec_hub" (execution hub), or "system". */
+  actorKind: Scalars['String']['output'];
+  /** Numeric user id of the moderator or admin who took the action, or null for execution-hub or system actions. */
+  actorUserId: Maybe<Scalars['BigInt']['output']>;
+  /** Numeric id of the app this moderation action belongs to. */
+  appId: Scalars['BigInt']['output'];
+  /** Timestamp when this moderation action was recorded. */
+  createdAt: Scalars['DateTime']['output'];
+  /** Optional moderation reason supplied when the action was taken (at most 500 characters). */
+  reason: Maybe<Scalars['String']['output']>;
+  /** Optional numeric safety report id in this app linked to this moderation action. */
+  reportId: Maybe<Scalars['BigInt']['output']>;
+  /** Suspension expiry timestamp recorded for "suspend" actions; null for other actions. */
+  untilAt: Maybe<Scalars['DateTime']['output']>;
+  /** Numeric id of the player whose access was modified. */
+  userId: Scalars['BigInt']['output'];
+};
+
+/** A Relay cursor connection over AppModerationAction audit entries, ordered newest first. Page with first/after; pass pageInfo.endCursor back as after for the next page. */
+export type AppModerationActionConnection = {
+  __typename?: 'AppModerationActionConnection';
+  /** Edges on this page. */
+  edges: Array<AppModerationActionEdge>;
+  /** Pagination metadata. */
+  pageInfo: ConnectionPageInfo;
+  /** Total matching records across all pages, when known (null for sources that do not compute a total). */
+  totalCount: Maybe<Scalars['Int']['output']>;
+};
+
+/** An edge in a AppModerationAction connection. */
+export type AppModerationActionEdge = {
+  __typename?: 'AppModerationActionEdge';
+  /** Opaque cursor for this edge. */
+  cursor: Scalars['String']['output'];
+  /** The node at the end of this edge. */
+  node: AppModerationAction;
+};
+
+/** A Relay cursor connection over AppPlayerModerationEntry records. Page with first/after; pass pageInfo.endCursor back as after for the next page. */
+export type AppPlayerModerationConnection = {
+  __typename?: 'AppPlayerModerationConnection';
+  /** Edges on this page. */
+  edges: Array<AppPlayerModerationEntryEdge>;
+  /** Pagination metadata. */
+  pageInfo: ConnectionPageInfo;
+  /** Total matching records across all pages, when known (null for sources that do not compute a total). */
+  totalCount: Maybe<Scalars['Int']['output']>;
+};
+
+/** A player's public moderation view for one app: public identity fields (never email or private account fields) paired with their current access status, suspension expiry, tier, and last-updated timestamp. */
+export type AppPlayerModerationEntry = {
+  __typename?: 'AppPlayerModerationEntry';
+  /** The player's public gamertag disambiguation suffix, if set. */
+  disambiguation: Maybe<Scalars['String']['output']>;
+  /** Optional expiry timestamp of the access grant, or null if it does not expire. */
+  expiresAt: Maybe<Scalars['DateTime']['output']>;
+  /** The player's public gamertag, if set. */
+  gamertag: Maybe<Scalars['String']['output']>;
+  /** Platform-managed AI agent mark: true when this account is an AI agent (org-owned or person-owned). */
+  isAgent: Scalars['Boolean']['output'];
+  /** Entitlement status: "active" or "revoked". An active row with suspendedUntil in the future is currently suspended. */
+  status: Scalars['String']['output'];
+  /** Timestamp when an active timed suspension lapses, or null if not suspended. */
+  suspendedUntil: Maybe<Scalars['DateTime']['output']>;
+  /** Numeric id of the access tier associated with this record, if any. */
+  tierId: Maybe<Scalars['BigInt']['output']>;
+  /** Display name of the access tier, if assigned. */
+  tierName: Maybe<Scalars['String']['output']>;
+  /** Timestamp when the access record was last updated (e.g. granted, suspended, or revoked). */
+  updatedAt: Scalars['DateTime']['output'];
+  /** Numeric id of the player. */
+  userId: Scalars['BigInt']['output'];
+};
+
+/** An edge in a AppPlayerModerationEntry connection. */
+export type AppPlayerModerationEntryEdge = {
+  __typename?: 'AppPlayerModerationEntryEdge';
+  /** Opaque cursor for this edge. */
+  cursor: Scalars['String']['output'];
+  /** The node at the end of this edge. */
+  node: AppPlayerModerationEntry;
+};
+
 /** Per-player usage row for studio diagnostics (top spenders / quota utilization): one (player, app) aggregate over a window. */
 export type AppPlayerUsageRow = {
   __typename?: 'AppPlayerUsageRow';
@@ -1314,6 +1505,17 @@ export enum AppRuntimeStatus {
   Suspended = 'SUSPENDED'
 }
 
+/** Effective app-scopable permissions and assigned custom roles a member holds on one specific app in an organization. */
+export type AppScopedPermissions = {
+  __typename?: 'AppScopedPermissions';
+  /** Numeric id of the app. */
+  appId: Scalars['BigInt']['output'];
+  /** Effective app-scopable permission keys the user holds specifically on this app (sorted). */
+  permissions: Array<Scalars['String']['output']>;
+  /** Custom organization roles assigned to the user specifically on this app. */
+  roles: Array<OrgRole>;
+};
+
 /** @deprecated Legacy paid shared-environment subscription for an app slot. Null when the app has none. */
 export type AppSharedSubscription = {
   __typename?: 'AppSharedSubscription';
@@ -1340,6 +1542,66 @@ export enum AppStatus {
   /** Published; listed in the public marketplace when visibility=PUBLIC. */
   Live = 'LIVE'
 }
+
+/** A Tebex package that sells seats for one app, as the app's organization reads it. */
+export type AppTebexSeatPackage = {
+  __typename?: 'AppTebexSeatPackage';
+  /** Whether a payment for the package makes a new plan. While it is off, a first payment makes none and its event is not in appTebexWebhookEvents. A plan made earlier still follows its later events. */
+  active: Scalars['Boolean']['output'];
+  /** The package's id in Tebex (BigInt as a decimal string), as Tebex Creator shows it. */
+  packageId: Scalars['BigInt']['output'];
+  /** The seats one unit of the package grants. A plan keeps the seat count it was made with. */
+  seats: Scalars['Int']['output'];
+  /** When Crowded Kingdoms last set this row: the app, the seats or the switch. */
+  updatedAt: Scalars['DateTime']['output'];
+};
+
+/** The state of the Tebex seat store for one app, as the app's organization reads it: whether this environment takes Tebex's deliveries and test payments, and the packages that sell seats for this app. It holds nothing of any other app. */
+export type AppTebexSeats = {
+  __typename?: 'AppTebexSeats';
+  /** Whether this environment makes plans from payments made with Tebex's Test Payments method. A production environment does not: such a payment is stored and ignored. */
+  acceptTestPayments: Scalars['Boolean']['output'];
+  /** The app asked about (BigInt as a decimal string). */
+  appId: Scalars['BigInt']['output'];
+  /** Whether this environment holds a Tebex webhook secret. Without one it refuses every delivery, and no payment reaches a plan. */
+  configured: Scalars['Boolean']['output'];
+  /** The Tebex packages that sell seats for this app, switched on or off, by package id. Empty when no package is mapped to this app. Crowded Kingdoms sets the mapping. */
+  packages: Array<AppTebexSeatPackage>;
+  /** Whether this environment takes deliveries. While it is off, a delivery is refused and Tebex sends it again later. */
+  webhookEnabled: Scalars['Boolean']['output'];
+};
+
+/** One stored Tebex webhook event that Crowded Kingdoms tied to an app, as the app's organization reads it. Nothing about the buyer is kept, and the event's body is not returned. */
+export type AppTebexWebhookEvent = {
+  __typename?: 'AppTebexWebhookEvent';
+  /** When Tebex made the event, by its own date. Null when it sent none. */
+  eventAt: Maybe<Scalars['DateTime']['output']>;
+  /** Tebex's id of the event. Quote it when you ask Crowded Kingdoms about an event. */
+  eventId: Scalars['String']['output'];
+  /** Tebex's event type, for example payment.completed or recurring-payment.renewed. */
+  eventType: Scalars['String']['output'];
+  /** What Crowded Kingdoms made of the event: received while it is being applied, then applied or ignored with the reason, or failed. A failed event is applied when Tebex sends it again. */
+  outcome: Scalars['String']['output'];
+  /** The seat plan the event made or changed (BigInt as a decimal string); seatPlanRecords reads it in full. Null when the event reached no plan. */
+  planId: Maybe<Scalars['BigInt']['output']>;
+  /** When Crowded Kingdoms received the event. */
+  receivedAt: Scalars['DateTime']['output'];
+  /** Tebex's reference of the subscription the event belongs to, when it names one. */
+  recurringReference: Maybe<Scalars['String']['output']>;
+  /** Whether the event's payment was made with Tebex's Test Payments method. */
+  testPayment: Scalars['Boolean']['output'];
+  /** The transaction id of the event's payment, as on the buyer's receipt. */
+  transactionId: Maybe<Scalars['String']['output']>;
+};
+
+/** One page of an app's stored Tebex webhook events. */
+export type AppTebexWebhookEventsPage = {
+  __typename?: 'AppTebexWebhookEventsPage';
+  /** The events of this page, newest first. */
+  events: Array<AppTebexWebhookEvent>;
+  /** Pass it as after to read the next page. Null on the last page. */
+  nextCursor: Maybe<Scalars['String']['output']>;
+};
 
 /** A short-lived, app-scoped gameplay token (portal). Confined to a single app: usable only against that app's Application API + Buddy realtime surface (plus read-only `me` and same-app `refreshAppToken`). It CANNOT perform management operations and CANNOT mint tokens for other apps, so a game stack that receives it never gets the player's full identity session. */
 export type AppTokenResponse = {
@@ -1467,7 +1729,7 @@ export type AppUserAccess = {
   tierId: Maybe<Scalars['BigInt']['output']>;
   /** Timestamp when the access record was last updated (e.g. re-granted or revoked). */
   updatedAt: Scalars['DateTime']['output'];
-  /** The user this access record belongs to. Null if the user could not be loaded. */
+  /** The user this access record belongs to. Another user's private fields (such as email) are masked unless the caller is that user, a super-admin, or an operator. Null if the user could not be loaded. */
   user: Maybe<User>;
   /** Numeric id of the user this access belongs to. */
   userId: Scalars['BigInt']['output'];
@@ -1830,11 +2092,11 @@ export type Checkout = {
   createdAt: Scalars['DateTime']['output'];
   /** ISO-4217 currency code for `amountCents`, lowercase (e.g. "usd"); null when no amount applies. */
   currency: Maybe<Scalars['String']['output']>;
-  /** Failure reason when `status` is FAILED; null otherwise. */
+  /** Why the checkout failed, when `status` is FAILED; null otherwise. A fixed sentence when the provider would not open the checkout or when the payment was not applied; the provider’s reason for the decline when it declined the payment. */
   error: Maybe<Scalars['String']['output']>;
   /** When the provider session expires if still unpaid (ISO-8601 UTC timestamp); null if there is no expiry. */
   expiresAt: Maybe<Scalars['DateTime']['output']>;
-  /** Identifier of the session/order in the provider (e.g. Stripe Checkout Session id, PayPal Order id). */
+  /** Identifier of the session/order in the provider (e.g. Stripe Checkout Session id, PayPal Order id). `pending:<checkoutId>` until the provider has answered, and for a checkout the provider never opened. */
   externalId: Scalars['String']['output'];
   /** Provider-hosted URL to redirect the user to in order to complete payment. */
   externalUrl: Scalars['String']['output'];
@@ -2421,6 +2683,27 @@ export type CreateActorInput = {
   uuid: Scalars['String']['input'];
 };
 
+/** Create a revocable `cka_` sign-in credential for a person-owned or org-owned AI agent. */
+export type CreateAgentCredentialInput = {
+  /** The AI agent user id to issue the credential for. */
+  agentUserId: Scalars['BigInt']['input'];
+  /** Optional allowlist of app ids this credential may sign into (at most 64). Omit for any app that admits the agent. */
+  appIds?: InputMaybe<Array<Scalars['BigInt']['input']>>;
+  /** Optional expiration timestamp (ISO-8601, must be in the future). */
+  expiresAt?: InputMaybe<Scalars['DateTime']['input']>;
+  /** Optional human-readable label (at most 256 characters). */
+  label?: InputMaybe<Scalars['String']['input']>;
+};
+
+/** Result of createAgentCredential: the stored credential metadata plus the plaintext `cka_` secret returned exactly once. */
+export type CreateAgentCredentialResponse = {
+  __typename?: 'CreateAgentCredentialResponse';
+  /** Stored credential metadata. */
+  credential: AgentCredential;
+  /** Plaintext `cka_...` bearer key. Store it securely now; it cannot be retrieved again. */
+  secret: Scalars['String']['output'];
+};
+
 /** Input payload for creating a new app. */
 export type CreateAppInput = {
   /** Datacenter the app will live in, e.g. 'va'. Query placeableDatacenters for the accepted codes and whether each can currently hold an app. REQUIRED and permanent: an app is distributed on app_id, so all of its data lives on one node in one datacenter and that is fixed when the id is minted. Creation FAILS if the datacenter is unknown to this deployment or holds no capacity, rather than creating an app that cannot be routed. There is no default — the instance answering this call may be in a different datacenter from the one you want. Moving an app afterwards is an operator action. */
@@ -2442,7 +2725,7 @@ export type CreateAppInput = {
 };
 
 export type CreateAvatarInput = {
-  /** Optional avatar name; defaults to "Default Avatar" when omitted. */
+  /** Optional avatar name, at most 64 characters; defaults to "Default Avatar" when omitted. */
   name?: InputMaybe<Scalars['String']['input']>;
 };
 
@@ -2562,6 +2845,14 @@ export type CreateGroupRoleInput = {
   roleName: Scalars['String']['input'];
 };
 
+/** Create a new person-owned AI agent under the signed-in adult account. */
+export type CreateMyAgentInput = {
+  /** Optional discriminator paired with gamertag (at most 128 characters). */
+  disambiguation?: InputMaybe<Scalars['String']['input']>;
+  /** Display name for the agent (1-64 characters, no control, line-break or bidirectional-formatting characters). */
+  gamertag: Scalars['String']['input'];
+};
+
 export type CreateOrgRoleInput = {
   /** Optional human-readable description. */
   description?: InputMaybe<Scalars['String']['input']>;
@@ -2582,7 +2873,7 @@ export type CreateOrgTokenInput = {
   label?: InputMaybe<Scalars['String']['input']>;
   /** Organization to mint the token for (BigInt as string). */
   orgId: Scalars['BigInt']['input'];
-  /** What the token may do: 'players:mint' and 'players:manage' (org-managed players), 'fleet:session' (its game servers' fleet sessions and hub connections, and their read of when the players they carry last changed, playerChanges), 'seats:manage' (seat plans in its apps: the seat check playerSeats, redeemSeatCode, beginSeatCheckout, seatPlans, issueSeatCode and releaseSeat), in any combination. Omit for a token with no scope, which can do nothing. */
+  /** What the token may do: 'players:mint' and 'players:manage' (org-managed players), 'fleet:session' (its game servers' fleet sessions and hub connections, their read of when the players they carry last changed, playerChanges, and their reads of an app's stored voxel edits, listVoxelUpdatesByDistance and voxelUpdateCount), 'seats:manage' (seat plans in its apps: the seat check playerSeats, redeemSeatCode, beginSeatCheckout, seatPlans, issueSeatCode and releaseSeat, and the read of an app's Tebex package mapping, appTebexSeats), in any combination. Omit for a token with no scope, which can do nothing. */
   scopes?: InputMaybe<Array<Scalars['String']['input']>>;
 };
 
@@ -4981,13 +5272,19 @@ export type GraphQlServer = {
   updatedAt: Scalars['DateTime']['output'];
 };
 
-/** Usage totals for a single GraphQL operation over the window. */
+/** Usage totals for a single GraphQL operation over the window: what was called with accounts' tokens and, for the reads of stored voxel edits, with the organization's org tokens, with the org tokens' part answered beside the totals. */
 export type GraphqlOperationUsageRow = {
   __typename?: 'GraphqlOperationUsageRow';
-  /** Calls of this operation that succeeded (string counter), one for each root field resolved. A call that was refused or failed is not counted here, and neither is one made with an org token (orgTokenOperations) or one that names no app. A subscription's pushes are rows of their own, named `<operation>:push`, with bytes and no calls. */
+  /** Calls of this operation that succeeded (string counter), one for each root field resolved. A call that was refused or failed is not counted here, and neither is one that names no app. A call made with an org token is counted here when it names the app; every call an org token makes, with an app or without, is counted in orgTokenOperations. A subscription's pushes are rows of their own, named `<operation>:push`, with bytes and no calls. */
   calls: Scalars['String']['output'];
-  /** The operation's name as the caller's document named it, or the root field for a document without a name; '(unknown)' for a count recorded without one. */
+  /** The operation's name as the caller's document named it, or the root field for a document without a name; '(unknown)' for a count recorded without one. A call made with an org token is always under its root field (listVoxelUpdatesByDistance, voxelUpdateCount), whatever its document was named. */
   operationName: Scalars['String']['output'];
+  /** The part of `calls` made by the organization's game servers with an org token (string counter). */
+  orgTokenCalls: Scalars['String']['output'];
+  /** The part of `recvBytes` received from the organization's game servers' org tokens (string counter). It is billed as data in under the app, as the rest of `recvBytes` is. A server's call made before the date its calls are billed from (apiUsageMeasure, serverCallsFrom) adds 0 here; its reads of stored voxel edits are billed already. */
+  orgTokenRecvBytes: Scalars['String']['output'];
+  /** The part of `sendBytes` sent in answer to the organization's game servers' org tokens (string counter). It is billed as data out under the app, as the rest of `sendBytes` is. A server's call made before the date its calls are billed from (apiUsageMeasure, serverCallsFrom) adds 0 here; its reads of stored voxel edits are billed already. */
+  orgTokenSendBytes: Scalars['String']['output'];
   /** Total bytes received for this operation (string counter). */
   recvBytes: Scalars['String']['output'];
   /** Total bytes sent for this operation (string counter). */
@@ -5586,6 +5883,8 @@ export type ManagedPlayer = {
   externalId: Scalars['String']['output'];
   /** Display name. */
   gamertag: Maybe<Scalars['String']['output']>;
+  /** Whether this managed player is marked as an AI agent (immutable once created; agents have no age or country and require allowOrgAgents on target apps). */
+  isAgent: Scalars['Boolean']['output'];
   /** The organization the player belongs to. */
   orgId: Scalars['BigInt']['output'];
   /** The player’s Crowded Kingdoms user id (BigInt as a decimal string): what hubs, channels and other players see. */
@@ -5616,6 +5915,8 @@ export type ManagedPlayerSpecInput = {
   externalId: Scalars['String']['input'];
   /** Display name (at most 64 characters, none of them control, line-break or bidirectional-formatting characters). */
   gamertag?: InputMaybe<Scalars['String']['input']>;
+  /** Set true to provision this managed player as an organization-owned AI agent (immutable once created; no age or country required at sign-in). */
+  isAgent?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
 /** One page of an org’s managed players, by user id. */
@@ -5662,6 +5963,8 @@ export type MintManagedPlayerTokenInput = {
   externalId: Scalars['String']['input'];
   /** Display name (at most 64 characters, none of them control, line-break or bidirectional-formatting characters). Set when the player is created; later sign-ins leave it (rename with updateManagedPlayer). */
   gamertag?: InputMaybe<Scalars['String']['input']>;
+  /** Set true to create or sign in an organization-owned AI agent (no ageYears or country; requires allowOrgAgents on the target app). Immutable once created: a human externalId cannot be signed in as an agent and vice versa. */
+  isAgent?: InputMaybe<Scalars['Boolean']['input']>;
   /** The ticket a refused try of this sign-in was handed: extensions.queue.ticket of a PLATFORM_BUSY answer. Send it with the next try of the same sign-in (the same organization, app and player). Optional: the platform keeps the place of a sign-in itself while its ticket is good, so a try without the ticket stands in the same place. A ticket of another sign-in, a used one and an expired one are ignored. Read the place without trying the sign-in with signInQueue(tickets). */
   queueTicket?: InputMaybe<Scalars['String']['input']>;
   /** The region the player lives in, ISO 3166-2 within country (such as UA-30). Required in a country Crowded Kingdoms checks by region (territoryPolicies lists its regions): without it, or in a blocked region, the player is refused TERRITORY_NOT_SUPPORTED. Checked at each sign-in, not stored. */
@@ -5716,11 +6019,11 @@ export type Mutation = {
   blockPlayer: PlayerBlock;
   /** DESTRUCTIVE. Cancels an app's paid shared-environment subscription. The app loses its paid shared slot (typically at currentPeriodEnd) and may be denied runtime once the period lapses unless a free slot covers it. Returns the updated subscription. Requires the 'manage_billing' permission on the app's org. */
   cancelSharedSubscription: AppSharedSubscription;
-  /** Captures an approved PayPal order after the hosted checkout redirects back, completes the checkout (wallet credit / access grant), and returns the updated Checkout. PayPal webhooks remain a backup for idempotent reconciliation if they arrive later. Requires an authenticated user who owns the checkout. */
+  /** Captures an approved PayPal order after the hosted checkout redirects back and returns the updated Checkout. The checkout completes (wallet credit / access grant) when PayPal reports the capture COMPLETED; while PayPal holds the capture pending the checkout stays PENDING and completes from PayPal’s webhook. A capture PayPal refuses is CHECKOUT_FAILED (502) with a fixed message, and so is one PayPal completed that could not be applied yet: its message says PayPal took the payment and not to pay again, and the same call again applies it. PayPal webhooks remain a backup for idempotent reconciliation if they arrive later. Requires an authenticated user who owns the checkout. */
   capturePaypalCheckout: Checkout;
   /** Changes the authenticated user's password after verifying the current password. Requires a valid session token. Returns true on success. Refuses with extensions.code INVALID_CURRENT_PASSWORD (403) when the current password is wrong, and PASSWORD_NOT_SET (409) when the account has no password to change — use setInitialPassword for that, which needs only the session. NEITHER of those means the session is invalid, and neither is UNAUTHENTICATED: both were until v1.60.0, so a client that signs the user out on UNAUTHENTICATED was signing them out over a typo. Every OTHER session for the account is revoked (with the app tokens minted from it); the session that made this call stays valid, so the client does not need to sign in again. */
   changePassword: Scalars['Boolean']['output'];
-  /** Self-service: the authenticated caller claims access to an app via its free, open-by-default tier. Requires authentication only (no org membership needed). ENTITLEMENT CHANGE: grants the free default tier as a 'system' grant and notifies the Application API. Idempotent: returns the existing row if already granted, and never overrides a prior revoke. Errors if the app has no free default tier or is archived. */
+  /** Self-service: the signed-in caller claims access to an app through its free default tier. Requires an identity session token (an app token is refused), sent as an HTTPS request (HTTPS_REQUIRED over a WebSocket connection); no org membership is needed. Makes the checks of a sign-in (mintAppToken), in the same order and before anything is written: refused with TERRITORY_NOT_SUPPORTED, AGE_REQUIRED, AGE_REQUIREMENT_NOT_MET, LEGAL_ACCEPTANCE_REQUIRED (extensions.missingDocuments) or EMAIL_CONFIRMATION_REQUIRED, with the messages and extensions mintAppToken gives, so an account that cannot sign in to the app cannot claim it. ENTITLEMENT CHANGE: grants the free default tier as a 'system' grant. Idempotent: returns the existing row if the caller already has access, and never restores access that was revoked, suspended or has expired (ACCESS_REVOKED, ACCESS_SUSPENDED, ACCESS_NOT_GRANTED). BAD_REQUEST if the app has no free default tier or is archived. A sign-in to an app with a free default tier grants the same access, so a client that signs in needs no claim first. */
   claimFreeAppAccess: AppUserAccess;
   /** RETIRED 2026-10-29: Crowded Kingdoms no longer hosts games and every tier runs with hosting off, so this answers CONTENT_HOSTING_DISABLED. Host your build on your own origin. Claim the hosting slug for an app (idempotent; the same app re-claiming its slug is a no-op, a different slug MOVES the game). Registers https://<games host>/<slug>/ and https://<slug>.<content host> as the app's redirect URIs and sets launch_url to the former. Requires manage_apps on the app and a SESSION token. Refuses a slug that is not a DNS label, is reserved, or belongs to another app (HOSTED_SLUG_UNAVAILABLE), and answers CONTENT_HOSTING_DISABLED on a tier without a content CDN. */
   claimGameHosting: HostedGame;
@@ -5750,20 +6053,24 @@ export type Mutation = {
   createAccessTier: AppAccessTier;
   /** Creates an actor (a player’s presence/instance in an app world) owned by the authenticated user and returns the persisted row (including the server-set `createdAt`). Requires a valid game token. If `input.avatarId` is set it must reference an avatar the caller owns (throws Unauthorized otherwise). `input.uuid` must be the 32-character ASCII actor id used on the UDP wire (NOT a hyphenated RFC-4122 UUID). */
   createActor: Actor;
+  /** Mint a new revocable `cka_` headless sign-in credential for a person-owned or org-owned AI agent. The plaintext secret is returned once and stored SHA-256 hashed at rest. Session-only. */
+  createAgentCredential: CreateAgentCredentialResponse;
   /** Create a new app within an organization. Requires the 'manage_apps' permission on the target org (input.orgId); super admins bypass. REQUIRES A DATACENTER (input.datacenter): the app is distributed on its app_id, so all of its data lives in one datacenter, and the id is chosen at creation so that it does. Query placeableDatacenters first for the codes this deployment accepts. Creation FAILS — rather than producing an unroutable app — if the named datacenter is unknown to this deployment or holds no shards. SIDE EFFECTS: also provisions a free, open-by-default "Default" access tier granting baseline runtime permissions and notifies the Application API. Elevated capabilities such as use_studio_agent are NOT granted by default and require an explicit tier grant. Slug must be unique within the org (a duplicate slug fails). New apps default to visibility=UNLISTED and status=LIVE unless overridden in the input: an app reaches the marketplace only once it is set PUBLIC (updateApp). Neither setting decides who may play; the access tiers do. An organization without a funded wallet or auto-billing may have at most 10 apps that are not archived; one more is refused with APP_LIMIT_REACHED (orgAppLimit says where an organization stands). */
   createApp: App;
-  /** Creates a new avatar owned by the authenticated user and returns it. Requires a valid game token; the new avatar is always owned by the caller. `input.name` is optional and defaults to "Default Avatar". */
+  /** Creates a new avatar owned by the authenticated user and returns it. Requires a valid game token; the new avatar is always owned by the caller. `input.name` is optional, at most 64 characters, and defaults to "Default Avatar". An account may have 100 avatars: one more is refused AVATAR_LIMIT_REACHED (409, `extensions.max`) until one is deleted; an account that already has more keeps them and can read, change and delete them. */
   createAvatar: Avatar;
   /** Create a channel. Whether the caller may create one is governed by the per-app channel policy (app_group_policies: admin | member | anyone). The caller becomes the owner with a system 'leader' role. When membersCanSend is true (default) a default 'member' role granting send_messages is created and auto-assigned to joiners (open chat channel); when false only roles you grant may post (announce/read-only channel). membersCanSpeak (default false) adds send_voice to that role, so members may send channel audio (party or guild voice); voice also needs the player's use_voice_chat. */
   createChannel: Group;
   /** Create a custom (non-system) channel role granting the given channel permission keys (e.g. send_messages for posting rights). Requires the 'manage_roles' channel permission (app admins bypass). */
   createChannelRole: GroupRole;
-  /** Creates a Checkout row, opens a hosted payment session with the selected provider, and returns the row with `externalUrl` set — redirect the user there to pay. Status starts PENDING and is reconciled to COMPLETED/FAILED later via provider webhooks (this call does not itself capture funds). The side effect applied on completion depends on `purpose` (e.g. ORG_WALLET_TOPUP credits the org wallet, APP_ACCESS_PURCHASE grants app access). Requires an authenticated user; ORG_WALLET_TOPUP additionally requires the 'manage_billing' org permission. A wallet top-up below the wallet's smallest top-up ($10 for ORG_WALLET_TOPUP, $5 for PLAYER_WALLET_TOPUP; walletTopUpMinimums) is refused with TOP_UP_BELOW_MINIMUM. Purposes DONATION and PROPERTY_TOKENS are rejected. Pass `input.idempotencyKey` to make retries safe (a replay returns the first checkout instead of opening a second provider session). */
+  /** Creates a Checkout row, opens a hosted payment session with the selected provider, and returns the row with `externalUrl` set — redirect the user there to pay. Status starts PENDING and is reconciled to COMPLETED/FAILED later via provider webhooks (this call does not itself capture funds). The side effect applied on completion depends on `purpose` (e.g. ORG_WALLET_TOPUP credits the org wallet, APP_ACCESS_PURCHASE grants app access). Requires an authenticated user; ORG_WALLET_TOPUP additionally requires the 'manage_billing' org permission. A wallet top-up below the wallet's smallest top-up ($10 for ORG_WALLET_TOPUP, $5 for PLAYER_WALLET_TOPUP; walletTopUpMinimums) is refused with TOP_UP_BELOW_MINIMUM, and one above $999,999.99 with TOP_UP_ABOVE_MAXIMUM. An APP_ACCESS_PURCHASE is charged in its tier's currency whatever `input.currency` says, and carries the organization that owns the app whatever `input.orgId` says; the ids a purpose does not use (`orgId`, `appId`, `tierId`) are not kept. PayPal is refused with PAYMENT_CURRENCY_NOT_SUPPORTED (400) for a currency outside its two-decimal list, such as a tier priced in yen: use STRIPE. An APP_ACCESS_PURCHASE is refused with BAD_REQUEST for a tier that is free, archived or has no price the provider can charge, before a checkout is created. Purposes DONATION and PROPERTY_TOKENS are rejected. When the provider does not open the session the answer is CHECKOUT_FAILED (502) with a fixed message: nothing was charged, and the call can be made again. A payment that completes but is not the payment asked for (another currency, less than the price, a top-up of another amount, or access the app has since revoked) grants nothing: the checkout becomes FAILED, its `error` says why, and Crowded Kingdoms reviews it. Pass `input.idempotencyKey` to make retries safe (a replay returns the first checkout instead of opening a second provider session). */
   createCheckout: Checkout;
   /** Create a grid: a named 3D box of chunks that runtime/world (voxel) permissions are scoped to. The box must fit within one of the app's grid assignments (its buildable regions); it MAY be nested inside a broader containing grid such as the open-by-default world grid, but must not partially overlap a peer grid. Requires app-admin ('manage_apps'). Returns a hybrid response — on success `grid` is populated and `error` is NO_ERROR; on failure `grid` is null and `error` is a UDP-style error code (e.g. NO_MATCHING_GRID_ASSIGNMENT, GRID_OUTSIDE_ASSIGNMENT, GRID_OVERLAPS_EXISTING, GRID_ALREADY_EXISTS). */
   createGrid: CreateGridResponse;
   /** Create a grid channel (DN-10): an ordinary channel bound to one grid, owned by the caller, so the grid's player modules may emit_channel into it (their messages carry the sender uuid 'grid:<gridId>'). Only the grid's current owner may create one, whatever the app's channel creation policy says, and a grid holds at most 8 active channels. Membership works like any channel: membershipPolicy defaults to 'open' so visitors can join it, and members get send_messages unless membersCanSend is false. */
   createGridChannel: Group;
+  /** Register a new person-owned AI agent ("user_agent") under the signed-in verified adult account (18+, confirmed email, Player Terms accepted). Agents have no email, password, age or country and are publicly marked isAgent=true. Session-only. */
+  createMyAgent: AgentAccount;
   /** Creates a custom role in an organization with a name, optional description, and permission keys. Requires the 'manage_members' permission on the org (super admins bypass). */
   createOrgRole: OrgRole;
   /** Mints a new org token (it starts with `cko_`) and returns the plaintext exactly once - save it, since subsequent queries only show metadata. An org token is the organization's SERVER credential for its org-managed players: with scope 'players:mint' its server signs the org's own players in (mintManagedPlayerToken), with 'players:manage' it manages them; `appIds` limits it to some of the org's apps. Never put one in a game client or a web page: a request with an Origin header is refused. Requires the 'manage_tokens' permission on the target org (super admins bypass). */
@@ -5832,6 +6139,8 @@ export type Mutation = {
   deleteManagedPlayers: DeleteManagedPlayersResult;
   /** DESTRUCTIVE self-service: deletes the authenticated caller's OWN account. Every session, app token, realtime connection and ck-exec socket ends; the email, password, gamertag and profile state are removed from the account; and its player-side content is erased within minutes: Crowdy Studio projects, libraries and agent sessions, mods, what the apps' ck-exec hubs hold of it, actors, avatars and saved state, access grants, communication settings, contacts and blocks, grid claims, and team and channel memberships. An open or escalated safety report about the account puts it under a legal hold first: the account still closes, but its content and identity are kept until the report is resolved. Wallet, billing, usage, audit and legal records stay, and so does everything the account owns as a developer (organizations, apps, published games); world edits stay, under the account's now anonymous id; recorded inputs age out with the input log's retention. Acts only on the caller (no target argument). Requires a valid token. */
   deleteMyAccount: Scalars['Boolean']['output'];
+  /** Soft-delete a person-owned AI agent, revoke all of its credentials, end live sessions, and schedule erasure. Refused with LEGAL_HOLD while covered by an open safety report or legal hold. Session-only. */
+  deleteMyAgent: Scalars['Boolean']['output'];
   /** Deletes an organization role. Requires the 'manage_members' permission on the role's org (super admins bypass). DESTRUCTIVE: removes the role and unassigns it from all members. Returns false if the role does not exist. */
   deleteOrgRole: Scalars['Boolean']['output'];
   /** Permanently deletes a quota enforcement rule by id. Returns true if a rule was removed, or false if no quota with that id exists. Destructive and not reversible: once removed, the metric falls back to the next-most-specific rule or the free-tier default. Requires the 'manage_quotas' permission on the same scope (app or org) the quota belongs to, or super admin for global quotas. */
@@ -5848,6 +6157,8 @@ export type Mutation = {
   disconnectUdpProxy: Scalars['Boolean']['output'];
   /** Sign a managed player out everywhere: its sessions and app tokens end, and so do its realtime and ck-exec connections. It can sign in again (use updateManagedPlayer to stop that). False when it held no session. An org token with players:manage, or an org admin with manage_players. */
   endManagedPlayerSessions: Scalars['Boolean']['output'];
+  /** Immediately end every live session (GraphQL, realtime Buddy and ck-exec) of one person-owned AI agent without disabling it. Session-only. */
+  endMyAgentSessions: Scalars['Boolean']['output'];
   /** OPERATOR: end the sessions and app tokens of these accounts (at most 1000), skipping any this tier admits. Returns how many had sessions ended. Refused on prod. */
   endTierAccessSessions: Scalars['Int']['output'];
   /** OPERATOR/DESTRUCTIVE: deletes another account and erases it, on Crowded Kingdoms' own word (a parent's request for a child's account, say): exactly what deleteMyAccount does to it, holds included. An open or escalated safety report about the account holds it first, and under a legal hold the account still closes but its content and identity are kept until the hold is released. The erasure record names you and your reason (AccountErasure.requestedBy is `operator:<your id>: <reason>`), and accountErasure(userId) follows it. Refused for your own account, a staff account (operator or super admin) and an account already deleted (requestAccountErasure runs a deleted account's erasure again); NOT_FOUND for an unknown user. Send the identity session; any datacenter answers. */
@@ -6024,7 +6335,9 @@ export type Mutation = {
   resyncTierGridPermissions: Scalars['Boolean']['output'];
   /** OPERATOR ONLY. Retires an organization: sets organizations.status to 'retired', stamps deleted_at, archives its apps, and writes a tombstone to org_retirements. RETIREMENT IS A STATE, NOT A DELETION — no wallet_transactions, org_billing_waivers, app_shared_usage_charges or other ledger row is altered or removed, so an auditor can still reconstruct exactly what this organization spent, with the same joins as before, indefinitely. There is no purge and no retention window, by decision rather than by omission: org ledger rows are retained forever (operator decision, 2026-08-21), so retirement is only ever a state. A retired organization's remaining wallet balance is FROZEN indefinitely by the same decision — held, not refunded and not forfeited — and the amount is recorded on the tombstone. AFTER RETIREMENT the org's API tokens stop authenticating, its members lose every org permission (super admins excepted, so this is reversible), and it is excluded from the caller's organization list — but it is still readable by id and slug, because a retired org that answers like a missing one is worse than one that says what it is. Refuses unless expectedSlug matches the org named by orgId, and refuses an organization holding money unless acknowledgeFrozenBalance is passed. Reverse it with reinstateOrganization. */
   retireOrganization: OrgRetirementType;
-  /** Revoke a user's access to an app by setting their app_user_access status to 'revoked'. Their gameplay tokens for the app are deleted and their realtime sessions ended at once, and a new token is refused with ACCESS_REVOKED. A user with no access record for the app is NOT_FOUND. Requires the 'manage_access_tiers' permission on the app; super admins bypass. The row is retained for audit (not deleted); REVERSIBLE via grantAppAccess. For a ban that lifts by itself use suspendAppAccess. */
+  /** Revoke an AI agent `cka_` credential. When endSessions is true (default), every live session and app token minted by this credential is immediately ended on GraphQL, realtime servers and ck-exec. Session-only. */
+  revokeAgentCredential: Scalars['Boolean']['output'];
+  /** Revoke a user's access to an app by setting their app_user_access status to 'revoked' and recording an audit entry in app_moderation_actions. Their gameplay tokens for the app are deleted and their realtime sessions ended at once, and a new token is refused with ACCESS_REVOKED. A user with no access record for the app is NOT_FOUND. Refuses self-revocation (BAD_USER_INPUT) and refuses modifying access for an organization admin unless the caller is a platform super admin (FORBIDDEN). Requires 'moderate_players' or 'manage_access_tiers' on the app; super admins bypass. The row is retained for audit (not deleted); REVERSIBLE via unrevokeAppAccess or grantAppAccess. For a ban that lifts by itself use suspendAppAccess. */
   revokeAppAccess: AppUserAccess;
   /** Withdraw consent for an app and immediately invalidate every app-scoped token the authenticated user holds for it, whichever session minted them — the tokens stop authenticating on their next request, not at their next refresh. Atomic: if the tokens cannot be invalidated, consent is left in place and this returns an error, so a successful response is the only state in which access has actually been withdrawn. Does NOT sign the user out: their identity session and their tokens for other apps are untouched. Returns false when there was nothing to revoke (no active grant and no live tokens), which makes a repeat call safe. Requires a SESSION token. */
   revokeAppAuthorization: Scalars['Boolean']['output'];
@@ -6036,7 +6349,7 @@ export type Mutation = {
   revokeGroupFromGrid: Array<GridGroupGrant>;
   /** Revoke a signing key: assertions it signed are refused from now on (sessions already signed in run until they lapse; end them with endManagedPlayerSessions). False when there was no such active key. Requires manage_players on the org. */
   revokeOrgSigningKey: Scalars['Boolean']['output'];
-  /** Permanently deactivates an org token so it can no longer authenticate. With `endSessions: true` it also signs out every managed player session the token signed in (their app tokens, realtime and ck-exec connections end now); without it those sessions run until they lapse. Requires the 'manage_tokens' permission on the token's org (super admins bypass). DESTRUCTIVE and irreversible; the secret cannot be reactivated. Returns false if the token does not exist. */
+  /** Permanently deactivates an org token so it can no longer authenticate. With `endSessions: true` it also ends every managed player session the token signed in. From that moment the API refuses each of those sessions and refreshes no app token from it. It then ends the players' app tokens and their realtime and ck-exec connections in batches. The mutation waits a few seconds for the batches and answers, and the ones still to do go on after the answer. A player whose batch has not been reached holds an app token that works until it is. That token can no longer be refreshed, so it ends at its own `expiresAt` at the latest. Without `endSessions` those sessions run until they lapse. Requires the 'manage_tokens' permission on the token's org (super admins bypass). DESTRUCTIVE and irreversible; the secret cannot be reactivated. Returns false if the token does not exist. */
   revokeOrgToken: Scalars['Boolean']['output'];
   /** OPERATOR: revoke a provisioning token. With revokeAccounts, also clear the grant of every account it created and end their sessions. Refused on prod. */
   revokeTierAccessProvisioningToken: TierAccessProvisioningToken;
@@ -6054,9 +6367,9 @@ export type Mutation = {
   sendActorUpdate: Scalars['Boolean']['output'];
   /** Send a spatial voice/audio packet, fanned out to nearby actors as a ClientAudioNotification. Requires a bearer game token; voice may additionally be gated by a runtime/grid permission for the region — if the caller lacks it the game server responds asynchronously with a GenericErrorResponse (errorCode UNAUTHORIZED). Opens a UDP proxy session automatically if none exists. Returns Boolean! that is true only when the datagram was ACCEPTED FOR SENDING — NOT that it was delivered; the sender receives no echo, only errors (GenericErrorResponse, correlated by sequenceNumber) on udpNotifications. sequenceNumber is correlation only, not an idempotency key. */
   sendAudioPacket: Scalars['Boolean']['output'];
-  /** Send audio to a channel: delivered to every active member of the channel, wherever they are (party or guild voice), as a ChannelAudioNotification on udpNotifications. The payload is opaque (at most 1024 bytes): your app or an SDK voice helper defines the format and codec. Requires a bearer game token, the channel send_voice permission and the player’s use_voice_chat; without either the server refuses it with UNAUTHORIZED (asynchronously, on udpNotifications). Opens a UDP proxy session automatically if none exists. The sender receives no echo. Every member’s downlink is billed as egress, so keep voice channels small. Returns Boolean! that is true only when the datagram was ACCEPTED FOR SENDING, not delivered; correlate failures by sequenceNumber (correlation only, not an idempotency key). */
+  /** Send audio to a channel: delivered to every active member of the channel, wherever they are (party or guild voice), as a ChannelAudioNotification on udpNotifications. The payload is opaque (at most 1024 bytes): your app or an SDK voice helper defines the format and codec. Requires an app token (a session token is refused with FORBIDDEN, as on connectUdpProxy), the channel send_voice permission and the player’s use_voice_chat; without either the server refuses it with UNAUTHORIZED (asynchronously, on udpNotifications). Opens a UDP proxy session automatically if none exists. The sender receives no echo. Every member’s downlink is billed as egress, so keep voice channels small. Returns Boolean! that is true only when the datagram was ACCEPTED FOR SENDING, not delivered; correlate failures by sequenceNumber (correlation only, not an idempotency key). */
   sendChannelAudio: Scalars['Boolean']['output'];
-  /** Publish a message to a channel, delivered to every active member of the channel (not chunk-routed) as a ChannelMessageNotification on udpNotifications. Requires a bearer game token, the channel send_messages permission and the use_text_chat runtime permission on the channel’s app; lacking either the game server answers asynchronously with a GenericErrorResponse (errorCode UNAUTHORIZED). Opens a UDP proxy session automatically if none exists. The sender receives no echo. Returns Boolean! that is true only when the datagram was ACCEPTED FOR SENDING — NOT confirmation of delivery; failures arrive ASYNCHRONOUSLY as GenericErrorResponse on udpNotifications, correlated by the request sequenceNumber (correlation only — not an idempotency key; the server does not dedupe replays). */
+  /** Publish a message to a channel, delivered to every active member of the channel (not chunk-routed) as a ChannelMessageNotification on udpNotifications. Requires an app token (a session token is refused with FORBIDDEN, as on connectUdpProxy), the channel send_messages permission and the use_text_chat runtime permission on the channel’s app; lacking either the game server answers asynchronously with a GenericErrorResponse (errorCode UNAUTHORIZED). Opens a UDP proxy session automatically if none exists. The sender receives no echo. Returns Boolean! that is true only when the datagram was ACCEPTED FOR SENDING — NOT confirmation of delivery; failures arrive ASYNCHRONOUSLY as GenericErrorResponse on udpNotifications, correlated by the request sequenceNumber (correlation only — not an idempotency key; the server does not dedupe replays). */
   sendChannelMessage: Scalars['Boolean']['output'];
   /** Send a custom, app-defined client event (identified by eventType, a uint16) for spatial replication to nearby chunks; nearby actors receive it as a ClientEventNotification. Requires a bearer game token; opens a UDP proxy session automatically if none exists. Returns Boolean! that is true only when the datagram was ACCEPTED FOR SENDING — NOT that the world processed it. Failures arrive ASYNCHRONOUSLY as GenericErrorResponse on udpNotifications, correlated by the request sequenceNumber (correlation only — not an idempotency key; the server does not dedupe replays). */
   sendClientEvent: Scalars['Boolean']['output'];
@@ -6074,6 +6387,12 @@ export type Mutation = {
   sendVoxelUpdate: Scalars['Boolean']['output'];
   /** Operator only. Moves the start of the organization allowance pool or its size on this tier, and records each change in billing_rate_changes (scope SHARED, metric allowance_pool). A month already settled keeps the allowance it was settled with. */
   setAllowancePool: AllowancePoolSettings;
+  /** Operator only. Switch the limit on calls that are not metered on or off for the tier, or change the number an organization's servers, its people and a person have when the organization has none of its own. The instance that answers acts on it at once and every other within 30 seconds, with no deploy. Give enabled, callsPerMinute or both, with a reason. */
+  setApiCallLimit: ApiCallLimit;
+  /** Operator only. Sets or removes the date from which calls to the Application API are billed as they were sent, and records the change in billing_rate_changes (scope SHARED, metric api_usage_measure). A call already recorded keeps the measure it was recorded with. Refuses a date less than five minutes away, so that every API instance has read it before it comes. While serverCallsFrom is set, refuses to remove the date or to move it later than serverCallsFrom. */
+  setApiUsageMeasure: ApiUsageMeasure;
+  /** Configure whether organization AI agents (allowOrgAgents) and external person-owned AI agents (allowExternalAgents) may enter this app, and optionally set an access tier automatically granted to agents (agentDefaultTierId). Switching a class off immediately ends active agent sessions for that class in this app. Requires 'manage_apps' on the app; super admins bypass. */
+  setAppAgentPolicy: App;
   /** Creates or updates an app's monthly spend cap (idempotent upsert keyed by org + app) and returns the resulting budget. Once the app's spend this calendar month (UTC) reaches the cap, the platform refuses the app's traffic with spend_cap until the month ends or the cap is raised, as it does for the hourly and daily caps (setAppSpendCaps); 0 removes the budget. It does not move money, charge a card, or alter the wallet balance. Requires the 'manage_billing' app permission. */
   setAppBudget: AppBudget;
   /** Register/update an app's portal client settings (redirect_uris, client_type, launch_url). Requires manage_apps on the app and a SESSION token. */
@@ -6086,6 +6405,8 @@ export type Mutation = {
   setAppGridClaimPolicy: GridClaimPolicy;
   /** Let the organization's org-managed players build and run mods (and use the Studio agent) in this app, or stop them. The organization pays for what they use: their mod compute and egress as its own compute, their project storage as the app's, their model tokens from the org wallet. Turning it off pauses their mods within a minute and refuses new builds. Requires manage_billing on the app's organization. Returns the new setting. */
   setAppManagedPlayerMods: Scalars['Boolean']['output'];
+  /** Replaces the set of app-scoped custom roles assigned to an organization member for a single app. Requires the 'manage_members' permission on the app's owning organization (super admins bypass). The target user must be an active, non-banned member of the app's organization, and every role must belong to that organization, be non-system, and grant only app-scopable permissions (moderate_safety, moderate_players). Pass an empty roleIds array to clear all app-scoped roles for this member on this app. */
+  setAppMemberRoles: AppMemberRoleAssignment;
   /** Set the documents the app's players accept before playing, replacing the list: documents not named stop being required, and a new version of one asks every player of the app again at their next mint or refresh (LEGAL_ACCEPTANCE_REQUIRED until they accept it). At most 10; ids may not reuse the platform's. Requires the 'manage_apps' permission on the app; super admins bypass. */
   setAppRequiredDocuments: Array<LegalDocument>;
   /** Reserve capacity for a shared app. A reservation is a FLOOR, not a ceiling: the platform provisions and holds a minimum for you and does not limit what you may use beyond it. Billed monthly from the org wallet whether or not it is used; upgrades are prorated for the current month. Requires 'manage_billing' on the app's org. */
@@ -6130,6 +6451,8 @@ export type Mutation = {
   setMyCommSettings: CommSettings;
   /** Super-admin only. Flip users.is_operator to grant or revoke control-plane / operator access. */
   setOperator: User;
+  /** Operator only. Give an organization its own number of calls a minute that are not metered, in place of the tier's, or remove it with clear: true: its servers have that many between them and its people have that many between them. The instance that answers acts on it at once and every other within 30 seconds. The servers of an organization with its own number are bounded by it alone: they are no longer counted against its owner as well. */
+  setOrgApiCallLimit: OrgApiCallLimit;
   /** OPERATOR ONLY. Sets or clears an organization billing exemption. When true, org-wallet debits and money-driven runtime denials are skipped; usage is still metered and every waived amount is written to org_billing_waivers. Does not waive player-wallet charges, failure breakers, or the per-minute compute budget. reason is required when setting true. SIDE EFFECT: re-evaluates the runtime gate for every shared app in the org, so clearing the exemption re-denies immediately instead of waiting for the next hourly tick. */
   setOrgBillingExempt: BillingExemptOrgType;
   /** Operator only. Exempts an organization from the free-tier card requirement, or ends its exemption, records the change in billing_rate_changes (scope SHARED, metric free_tier_card), and re-evaluates the organization's apps at once. For CK's own organizations; reason is required. */
@@ -6162,7 +6485,9 @@ export type Mutation = {
   setQuota: ServiceQuota;
   /** For support: revokes a seat plan, whatever the seller says of it, or lifts an earlier revocation. Its seats stop admitting their players at once; their accounts are untouched. An admin of the app's organization (manage_players) or an operator; recorded with the reason. NOT_FOUND for a plan that is not this app's. */
   setSeatPlanRevoked: SeatPlanRecord;
-  /** OPERATOR ONLY. Switch the sign-in line of this tier on or off, at once and without a deploy. Off, a sign-in that cannot be taken is refused PLATFORM_BUSY with retryAfterMs and no queue, and an organization over its sign-ins a minute is refused RATE_LIMITED: what happened before there was a line. The places held when it is switched off are not kept. The switch stays as set until it is set again. Refused with SERVICE_UNAVAILABLE on an instance that has no shared store. */
+  /** Operator only. Sets or removes the date from which the calls an organization's own servers make with an org token, naming an app, are billed like a player's call, and records the change in billing_rate_changes (scope SHARED, metric api_usage_measure). Until the date such calls are recorded and not billed. A call already recorded keeps what it was recorded with. Refuses a date less than five minutes away, so that every API instance has read it before it comes, and a date while sentFrom (setApiUsageMeasure) is not set or is later than it: these calls are billed as they were sent, never on the earlier measure. */
+  setServerCallBilling: ApiUsageMeasure;
+  /** OPERATOR ONLY. Switch the sign-in line of this tier on or off, at once and without a deploy. Off, a sign-in that cannot be taken is refused PLATFORM_BUSY with retryAfterMs and no queue, and an organization over its sign-ins a minute is refused RATE_LIMITED: what happened before there was a line. The places held when it is switched off are not kept. The switch is kept in the database with who set it and why, and every change is recorded: it stays as set until it is set again, whatever happens to the shared store. Refused with BAD_REQUEST without a reason, and with an error when the database cannot be written, in which case nothing changed. */
   setSignInQueue: SignInQueueState;
   /** ADMIN PRIVILEGE CHANGE: grants or revokes platform super-admin on the target user, changing their privileges across the whole platform. Requires a super-admin bearer game token (and the management API enabled). */
   setSuperAdmin: User;
@@ -6182,13 +6507,15 @@ export type Mutation = {
   setUserTierAccess: UserTierAccess;
   /** Begins vaulting a card for off-session auto-billing. Returns a Stripe SetupIntent client secret the browser confirms; no charge is made here. Requires the 'manage_billing' org permission. */
   setupSharedPaymentMethod: PaymentMethodSetup;
+  /** AGENT CREDENTIAL ONLY (`Authorization: Bearer cka_...`). Exchange a revocable AI agent credential over HTTPS (no Origin header, no WebSocket) for a confined 30-minute app-scoped gameplay token and Ed25519 playerPass. Enforces OFAC IP GeoIP, per-app agent admission policy, owner/org standing, and under-18 app safety prerequisites. */
+  signInAgent: AppTokenResponse;
   /** Sign a Minecraft player in to one of Crowded Kingdoms' own apps, as a player its organization manages (no Crowded Kingdoms account): the same app token mintManagedPlayerToken returns, refreshed with refreshAppToken. ck-api asks Mojang whether `username` joined with `serverId` (minecraftChallenge) and admits the player only on a yes; the player is identified by its Minecraft account, not its name. Refusals: MINECRAFT_VERIFICATION_FAILED (extensions.reason: malformed, forged, expired, not_joined, replayed: start again from minecraftChallenge), MINECRAFT_VERIFICATION_UNAVAILABLE (Mojang did not answer; retryable), TERRITORY_NOT_SUPPORTED (the declared country, or the network's country or region), AGE_REQUIREMENT_NOT_MET (under 13, or under the app's or the country's minimum age; it names no age, and the same Minecraft account is then refused for 24 hours whatever it sends), LEGAL_ACCEPTANCE_REQUIRED (acceptedDocuments misses one in extensions.missingDocuments), and ORG_LEGAL_ACCEPTANCE_REQUIRED for an organization that has not accepted the Org-Managed Players Addendum. The age is checked once Mojang has confirmed the account, and the birth month of its first admitted sign-in stays its own: a later birthDate is ignored. The accepted documents are recorded with method IN_GAME. Public; rate-limited per address. */
   signInWithMinecraft: AppTokenResponse;
   /** Complete a federated sign-in from the provider callback (code + state). Returns a session AuthResponse, creating/linking the account by provider identity. Public; first-party origins only (HOSTED_SIGN_IN_REQUIRED otherwise). */
   socialLoginComplete: AuthResponse;
   /** Begin a federated (social) sign-in: returns an authorizeUrl to redirect the user to and an opaque state to round-trip back to socialLoginComplete. Public; first-party origins only (HOSTED_SIGN_IN_REQUIRED otherwise). */
   socialLoginStart: SocialLoginStart;
-  /** Suspend a user's access to an app until a time: a timed ban that lifts by itself. Until then their gameplay tokens are refused with ACCESS_SUSPENDED (carrying suspendedUntil), and the tokens they hold for the app are deleted and their realtime sessions ended at once. The time must be in the future and at most 365 days away. The user must have an access record. Requires the 'manage_access_tiers' permission on the app; super admins bypass. REVERSIBLE early via unsuspendAppAccess. */
+  /** Suspend a user's access to an app until a time: a timed ban that lifts by itself, recorded in app_moderation_actions. Until then their gameplay tokens are refused with ACCESS_SUSPENDED (carrying suspendedUntil), and the tokens they hold for the app are deleted and their realtime sessions ended at once. The time must be in the future and at most 365 days away. A user with no access record for the app is NOT_FOUND. Refuses self-suspension (BAD_USER_INPUT) and refuses modifying access for an organization admin unless the caller is a platform super admin (FORBIDDEN). Requires 'moderate_players' or 'manage_access_tiers' on the app; super admins bypass. REVERSIBLE early via unsuspendAppAccess. */
   suspendAppAccess: AppUserAccess;
   /** RETIRED 2026-10-29: Crowded Kingdoms no longer hosts games and every tier runs with hosting off, so this answers CONTENT_HOSTING_DISABLED. Host your build on your own origin. OPERATOR: take a hosted game down (status TAKEN_DOWN, unlisted; the shell refuses it and the developer can neither publish nor re-enable) or restore it to LIVE with takenDown=false. */
   takeDownHostedGame: HostedGame;
@@ -6208,7 +6535,9 @@ export type Mutation = {
   unblockPlayer: Scalars['Boolean']['output'];
   /** Unlink a federated identity from the signed-in account by identityId. Refuses to remove your last remaining sign-in method. Requires a session token. */
   unlinkIdentity: Scalars['Boolean']['output'];
-  /** Lift a user's suspension (suspendAppAccess) before it lapses. A no-op for a user who is not suspended. Requires the 'manage_access_tiers' permission on the app; super admins bypass. */
+  /** Restore a previously revoked player's access to an app by setting status back to 'active' without altering their tierId, expiresAt, subscriptionId, or suspendedUntil, and recording an 'unrevoke' audit entry. If the player's access is already active, returns the existing record unchanged without writing an audit entry. A user with no access record for the app is NOT_FOUND. Refuses self-unrevocation (BAD_USER_INPUT) and refuses modifying access for an organization admin unless the caller is a platform super admin (FORBIDDEN). Requires 'moderate_players' or 'manage_access_tiers' on the app; super admins bypass. */
+  unrevokeAppAccess: AppUserAccess;
+  /** Lift a user's active suspension (suspendAppAccess) before it lapses and record an 'unsuspend' audit entry. If the user is not currently suspended (or the suspension has already lapsed), returns the existing record unchanged without updating updatedAt or writing an audit entry. A user with no access record for the app is NOT_FOUND. Refuses self-unsuspension (BAD_USER_INPUT) and refuses modifying access for an organization admin unless the caller is a platform super admin (FORBIDDEN). Requires 'moderate_players' or 'manage_access_tiers' on the app; super admins bypass. */
   unsuspendAppAccess: AppUserAccess;
   /** Update an existing access tier (name, ordering, pricing, permissions, etc.); only fields present in the input are changed. Requires the 'manage_access_tiers' permission on the app that owns the tier (resolved from tierId); super admins bypass. SIDE EFFECTS: re-syncs the tier's permissions to the Application API. Throws if the tier is not found or the caller lacks permission. */
   updateAccessTier: AppAccessTier;
@@ -6220,9 +6549,9 @@ export type Mutation = {
   updateApp: App;
   /** Updates an avatar’s mutable fields (currently `name`) and returns it. OWNER-EXCLUSIVE: only the avatar’s owner may call this (throws Unauthorized otherwise). Requires a valid game token. To change state blobs use `updateAvatarState`. */
   updateAvatar: Avatar;
-  /** Creates or replaces one avatar’s per-app state (upsert keyed by appId+avatarId; bumps updatedAt). OWNER-EXCLUSIVE: only the avatar’s owner may write (throws Unauthorized otherwise); every authenticated user can read it via `avatarAppState`/`avatarAppStates`. Requires a valid game token. `input.state` is base64-encoded binary (null clears it). */
+  /** Creates or replaces one avatar’s per-app state (upsert keyed by appId+avatarId; bumps updatedAt). OWNER-EXCLUSIVE: only the avatar’s owner may write (throws Unauthorized otherwise); every authenticated user can read it via `avatarAppState`/`avatarAppStates`. Requires a valid game token. The app must exist and the caller must hold usable access to it (an active grant that has not lapsed and is not suspended; every app token has one): otherwise the write is refused ACCESS_NOT_GRANTED (403), except that a state already stored can still be cleared. `input.state` is base64-encoded binary (null clears it). */
   updateAvatarAppState: AppAvatarState;
-  /** Replaces an avatar’s `publicState` and/or `privateState` blobs (fields omitted from `input` are left unchanged). OWNER-EXCLUSIVE: only the owner may write (throws Unauthorized otherwise). Requires a valid game token. Both blobs are base64-encoded binary. */
+  /** Replaces an avatar’s `publicState` and/or `privateState` blobs (fields omitted from `input` are left unchanged). OWNER-EXCLUSIVE: only the owner may write (throws Unauthorized otherwise). Requires a valid game token. Both blobs are base64-encoded binary, each at most 1,048,576 base64 characters (about 768 KiB of binary); a larger one is refused BAD_USER_INPUT and what is stored stays. */
   updateAvatarState: Avatar;
   /** Update a channel's name, description, and/or membership policy. Requires the 'manage_group' channel permission (app admins bypass). */
   updateChannel: Group;
@@ -6238,6 +6567,8 @@ export type Mutation = {
   updateGamertag: User;
   /** Rename a managed player, or disable or enable it. Disabling ends every session it has now (realtime and ck-exec included) and refuses its sign-ins; enabling lifts only a disable the org set. An org token with players:manage, or an org admin with manage_players. */
   updateManagedPlayer: ManagedPlayer;
+  /** Rename, disable or enable a person-owned AI agent. Disabling immediately ends every live session (realtime and ck-exec) and pauses mods; enabling lifts only an owner-set disable. Session-only. */
+  updateMyAgent: AgentAccount;
   /** Replaces the full set of roles assigned to an org member. Requires the 'manage_members' permission on the org (super admins bypass). Pass the complete desired role list; roles not included are removed. */
   updateOrgMemberRoles: OrgMember;
   /** Updates a role's name, description, and/or permission set. Requires the 'manage_members' permission on the role's org (super admins bypass). If input.permissions is provided it replaces the entire set (empty array clears all); omit to leave permissions unchanged. Throws FORBIDDEN when input.permissions is given for a SYSTEM role (such as the org's built-in 'admin'): system roles have a fixed permission set, so create a custom role and assign that instead. Name and description remain editable on a system role. */
@@ -6467,6 +6798,11 @@ export type MutationCreateActorArgs = {
 };
 
 
+export type MutationCreateAgentCredentialArgs = {
+  input: CreateAgentCredentialInput;
+};
+
+
 export type MutationCreateAppArgs = {
   input: CreateAppInput;
 };
@@ -6499,6 +6835,11 @@ export type MutationCreateGridArgs = {
 
 export type MutationCreateGridChannelArgs = {
   input: CreateGridChannelInput;
+};
+
+
+export type MutationCreateMyAgentArgs = {
+  input: CreateMyAgentInput;
 };
 
 
@@ -6670,6 +7011,11 @@ export type MutationDeleteManagedPlayersArgs = {
 };
 
 
+export type MutationDeleteMyAgentArgs = {
+  userId: Scalars['BigInt']['input'];
+};
+
+
 export type MutationDeleteOrgRoleArgs = {
   idempotencyKey?: InputMaybe<Scalars['String']['input']>;
   orgRoleId: Scalars['BigInt']['input'];
@@ -6706,6 +7052,11 @@ export type MutationDeleteVoxelUpdatesArgs = {
 export type MutationEndManagedPlayerSessionsArgs = {
   externalId: Scalars['String']['input'];
   orgId: Scalars['BigInt']['input'];
+};
+
+
+export type MutationEndMyAgentSessionsArgs = {
+  userId: Scalars['BigInt']['input'];
 };
 
 
@@ -7218,9 +7569,17 @@ export type MutationRetireOrganizationArgs = {
 };
 
 
+export type MutationRevokeAgentCredentialArgs = {
+  agentCredentialId: Scalars['BigInt']['input'];
+  endSessions?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
+
 export type MutationRevokeAppAccessArgs = {
   appId: Scalars['BigInt']['input'];
   idempotencyKey?: InputMaybe<Scalars['String']['input']>;
+  reason?: InputMaybe<Scalars['String']['input']>;
+  reportId?: InputMaybe<Scalars['BigInt']['input']>;
   userId: Scalars['BigInt']['input'];
 };
 
@@ -7347,6 +7706,21 @@ export type MutationSetAllowancePoolArgs = {
 };
 
 
+export type MutationSetApiCallLimitArgs = {
+  input: SetApiCallLimitInput;
+};
+
+
+export type MutationSetApiUsageMeasureArgs = {
+  input: SetApiUsageMeasureInput;
+};
+
+
+export type MutationSetAppAgentPolicyArgs = {
+  input: SetAppAgentPolicyInput;
+};
+
+
 export type MutationSetAppBudgetArgs = {
   appId: Scalars['BigInt']['input'];
   idempotencyKey?: InputMaybe<Scalars['String']['input']>;
@@ -7384,6 +7758,13 @@ export type MutationSetAppGridClaimPolicyArgs = {
 export type MutationSetAppManagedPlayerModsArgs = {
   appId: Scalars['BigInt']['input'];
   enabled: Scalars['Boolean']['input'];
+};
+
+
+export type MutationSetAppMemberRolesArgs = {
+  appId: Scalars['BigInt']['input'];
+  roleIds: Array<Scalars['BigInt']['input']>;
+  userId: Scalars['BigInt']['input'];
 };
 
 
@@ -7510,6 +7891,11 @@ export type MutationSetOperatorArgs = {
 };
 
 
+export type MutationSetOrgApiCallLimitArgs = {
+  input: SetOrgApiCallLimitInput;
+};
+
+
 export type MutationSetOrgBillingExemptArgs = {
   exempt: Scalars['Boolean']['input'];
   orgId: Scalars['BigInt']['input'];
@@ -7605,8 +7991,14 @@ export type MutationSetSeatPlanRevokedArgs = {
 };
 
 
+export type MutationSetServerCallBillingArgs = {
+  input: SetServerCallBillingInput;
+};
+
+
 export type MutationSetSignInQueueArgs = {
   enabled: Scalars['Boolean']['input'];
+  reason: Scalars['String']['input'];
 };
 
 
@@ -7659,6 +8051,11 @@ export type MutationSetupSharedPaymentMethodArgs = {
 };
 
 
+export type MutationSignInAgentArgs = {
+  input: SignInAgentInput;
+};
+
+
 export type MutationSignInWithMinecraftArgs = {
   input: SignInWithMinecraftInput;
 };
@@ -7677,6 +8074,8 @@ export type MutationSocialLoginStartArgs = {
 export type MutationSuspendAppAccessArgs = {
   appId: Scalars['BigInt']['input'];
   idempotencyKey?: InputMaybe<Scalars['String']['input']>;
+  reason?: InputMaybe<Scalars['String']['input']>;
+  reportId?: InputMaybe<Scalars['BigInt']['input']>;
   until: Scalars['DateTime']['input'];
   userId: Scalars['BigInt']['input'];
 };
@@ -7731,8 +8130,18 @@ export type MutationUnlinkIdentityArgs = {
 };
 
 
+export type MutationUnrevokeAppAccessArgs = {
+  appId: Scalars['BigInt']['input'];
+  idempotencyKey?: InputMaybe<Scalars['String']['input']>;
+  reason?: InputMaybe<Scalars['String']['input']>;
+  userId: Scalars['BigInt']['input'];
+};
+
+
 export type MutationUnsuspendAppAccessArgs = {
   appId: Scalars['BigInt']['input'];
+  idempotencyKey?: InputMaybe<Scalars['String']['input']>;
+  reason?: InputMaybe<Scalars['String']['input']>;
   userId: Scalars['BigInt']['input'];
 };
 
@@ -7810,6 +8219,11 @@ export type MutationUpdateGamertagArgs = {
 
 export type MutationUpdateManagedPlayerArgs = {
   input: UpdateManagedPlayerInput;
+};
+
+
+export type MutationUpdateMyAgentArgs = {
+  input: UpdateMyAgentInput;
 };
 
 
@@ -7948,6 +8362,23 @@ export type OrgAllowancePool = {
   poolUnits: Scalars['String']['output'];
   /** How much of the pool its apps hold this month, in the same units; usage beyond the pool is billed. */
   usedUnits: Scalars['String']['output'];
+};
+
+/** What an organization may make of calls that are not metered in a minute: the tier's number, or one an operator set for this organization. */
+export type OrgApiCallLimit = {
+  __typename?: 'OrgApiCallLimit';
+  /** Calls a minute that are not metered. The organization's servers have this many between them, whatever org token they call with, and its people have this many between them. Past it a call is refused RATE_LIMITED with retryAfterMs, the time until the minute's count ends. */
+  callsPerMinute: Scalars['Int']['output'];
+  /** Whether the limit is on for the tier. Off, nothing is refused whatever the number. */
+  enabled: Scalars['Boolean']['output'];
+  /** True when an operator set the number for this organization; false when it is the tier's. The servers of an organization with its own number are not counted against its owner as well. */
+  operatorSet: Scalars['Boolean']['output'];
+  /** The organization (BigInt as a decimal string). */
+  orgId: Scalars['BigInt']['output'];
+  /** Why the operator set it, to an operator. Null to anyone else, and for the tier's number. */
+  reason: Maybe<Scalars['String']['output']>;
+  /** When the operator set it. Null for the tier's number. */
+  updatedAt: Maybe<Scalars['DateTime']['output']>;
 };
 
 /** How many apps an organization has against the cap for organizations that have not funded their wallet: at most 10 that are not archived while the wallet has no spendable balance and auto-billing is off. A funded (or billing-exempt) organization has no cap. Creating or restoring an app past it is refused with APP_LIMIT_REACHED; no existing app is removed. */
@@ -8147,9 +8578,11 @@ export type OrgMember = {
   userId: Scalars['BigInt']['output'];
 };
 
-/** Represents one user's membership in one organization. Bundles the org, the union of permissions across the user's assigned roles, and the role list itself - so the UI can render an org dashboard without a follow-up round trip. */
+/** Represents one user's membership in one organization. Bundles the org, the union of permissions across the user's assigned roles, the role list itself, and per-app role assignments - so the UI can render an org dashboard without a follow-up round trip. */
 export type OrgMembership = {
   __typename?: 'OrgMembership';
+  /** Per-app role assignments and effective app-scopable permissions the user holds in this organization (empty when the organization is not active or the user is banned from the organization). */
+  appPermissions: Array<AppScopedPermissions>;
   /** When the user joined the organization. */
   joinedAt: Scalars['DateTime']['output'];
   /** The organization. */
@@ -8894,6 +9327,8 @@ export type PlayerProfile = {
   disambiguation: Maybe<Scalars['String']['output']>;
   /** Public display name; null if unset or anonymized. */
   gamertag: Maybe<Scalars['String']['output']>;
+  /** Platform-managed AI agent mark: true when this actor is an AI agent (org-owned or person-owned), false for human players. */
+  isAgent: Scalars['Boolean']['output'];
   /** The user id. BigInt serialized as a decimal string. */
   userId: Scalars['BigInt']['output'];
 };
@@ -9158,7 +9593,7 @@ export type PublicRateCardEntryType = {
   freePerHour: Maybe<Scalars['BigInt']['output']>;
   /** Raw metric units free per UTC calendar month, as a BigInt decimal string. On the PLAYER card this is the monthly trial budget of a player: in each app, or one across the apps of an organization from playerTrialPool.perOrganizationFrom. Null when this dimension has no monthly allowance. */
   freePerMonth: Maybe<Scalars['BigInt']['output']>;
-  /** The period freeUnits resets on. Every dimension is billed as its period aggregate crosses each whole cent, within about a minute of the usage arriving. */
+  /** The period freeUnits resets on. Every dimension is billed on its period aggregate in micro-USD, not rounded up to a cent, within about a minute of the usage arriving. */
   freePeriod: Maybe<AllowancePeriod>;
   /** The allowance as the biller reads it: raw metric units free per freePeriod, as a BigInt decimal string. Null when the dimension has no allowance row. */
   freeUnits: Maybe<Scalars['BigInt']['output']>;
@@ -9236,6 +9671,8 @@ export type Query = {
   actors: Array<Actor>;
   /** Relay-style cursor-paginated version of `actors`: lists actors owned by the authenticated user, optionally narrowed by `filter` (appId, avatarId, uuid, chunk). Page forward with `first` (default 50, max 200) and `after` (an opaque cursor from a previous page’s `pageInfo.endCursor`); `totalCount` is the full number of matching actors. Requires a valid game token; only the caller’s own actors are returned (full state included). Under an app token the list is confined to that token’s app. */
   actorsConnection: ActorsConnection;
+  /** List revocable `cka_` sign-in credentials for an AI agent (newest first, secrets omitted). Callable by the human owner of a person-owned agent or an org admin with manage_tokens and manage_players for an org-owned agent. Session-only. */
+  agentCredentials: Array<AgentCredential>;
   /** OPERATOR ONLY. The Crowdy Studio agent price list: every model card with its four per-million token prices and its lifecycle status. Separate from billingRateCard because agent pricing is per model rather than per metered dimension. Read-only. */
   agentRateCards: Array<AgentRateCardEntryType>;
   /** RETIRED 2026-10-29: Crowded Kingdoms no longer hosts games and every tier runs with hosting off, so this answers []. Host your build on your own origin. OPERATOR: every hosted game on the tier, whatever its status or listing. */
@@ -9244,6 +9681,10 @@ export type Query = {
   allowancePool: AllowancePoolSettings;
   /** Convenience for UI: returns true when the authenticated caller is the currently elected host for the given app (same election as gameHost), otherwise false (including when no host is elected). Not authoritative for server-side decisions. Requires a valid bearer game token (same auth as gameHost). */
   amIGameHost: Scalars['Boolean']['output'];
+  /** Operator only. The tier's limit on calls that are not metered: whether it is on, its number, and whether this instance is counting in the tier's shared store. Read-only. */
+  apiCallLimit: ApiCallLimit;
+  /** PUBLIC: no authentication required. How a call to the Application API is measured for billing on this tier, and from when. Read-only. */
+  apiUsageMeasure: ApiUsageMeasure;
   /** Fetch a single app by its numeric id. Requires authentication (any signed-in user) and does not require org membership, so it can name apps the caller does not own, of any visibility/status. Returns null if the id does not exist. redirectUris and state are empty unless the caller holds manage_apps; runtimeDenialReason is null unless the caller is a member of the app's organization. Prefer appBySlug for slug-based marketplace lookups. */
   app: Maybe<App>;
   /** Public listing of an app's access tiers (the free/paid bundles of runtime permissions), ordered by tierOrder ascending. PUBLIC: no authentication required. Powers the marketplace app detail / pricing page. Includes tiers of all statuses; inspect AppAccessTier.status to skip archived tiers. */
@@ -9266,8 +9707,12 @@ export type Query = {
   appDiscovery: Array<AppDiscovery>;
   /** Lists org members eligible for a manual app access grant (active members of the app's owning org). Requires the 'manage_access_tiers' permission on the app; super admins bypass. Use the returned user ids with grantAppAccess. */
   appGrantMemberCandidates: Array<AppGrantMemberCandidate>;
-  /** An app's GraphQL operations over a time range, the largest by bytes first: what was called with its players' app tokens (and any other token of a signed-in account that names the app), summed over every player. Each row carries the operation's name, its calls (`calls`) and its bytes. The range runs from `since` to `to`, or to now without `to`, and a minute is counted when it starts in the range. Counts are kept by the minute and written every five seconds, so a call is in the answer a few seconds after it is made and a minute is final a few seconds after it ends. Only calls that succeeded are counted. Calls made with an org token are not here: read orgTokenOperations. At most 100 operations. Read-only reporting; the app must be the organization's. Requires the 'view_usage' org permission. */
+  /** An app's GraphQL operations over a time range, the largest by bytes first: what was called with its players' app tokens (and any other token of a signed-in account that names the app), summed over every player, and the calls the organization's game servers made with an org token that name the app: a sign-in of a player, their fleet session and seat calls, and their reads of what changed and of the app's stored voxel edits. Each row carries the operation's name, its calls (`calls`) and its bytes, and the part of each that org tokens made (`orgTokenCalls`, `orgTokenSendBytes`, `orgTokenRecvBytes`). The range runs from `since` to `to`, or to now without `to`, and a minute is counted when it starts in the range. Counts are kept by the minute and written every five seconds, so a call is in the answer a few seconds after it is made and a minute is final a few seconds after it ends. Only calls that succeeded are counted. A server's call is billed from the date apiUsageMeasure answers as serverCallsFrom: a call made before it is here with its calls and 0 bytes (its reads of stored voxel edits are billed already). A call made with an org token that names no app is not metered and is not here: read orgTokenOperations, which counts every call an org token makes. At most 100 operations. Read-only reporting; the app must be the organization's. Requires the 'view_usage' org permission. */
   appGraphqlOperations: Array<GraphqlOperationUsageRow>;
+  /** Lists organization members holding app-scoped custom roles on an app, together with the roles assigned to each member on that app. Requires the 'manage_members' permission on the app's owning organization (super admins bypass). */
+  appMemberRoles: Array<AppMemberRoleAssignment>;
+  /** Lists an app's player moderation audit trail (suspend, unsuspend, revoke, unrevoke), newest first, optionally filtered to one player. Requires 'moderate_players', 'moderate_safety', or 'manage_access_tiers' on the app; super admins bypass. Relay cursor connection; page with first/after. */
+  appModerationActions: AppModerationActionConnection;
   /** List an app's code acquisitions (entitlement rows), newest first. Requires 'view_compute_diagnostics'. All rows are mode FREE in P4a; uninstalls never delete acquisitions (audit). */
   appPlayerCodeAcquisitions: Array<PlayerCodeAcquisition>;
   /** List the immutable published versions of a listing, newest first. Requires 'view_compute_diagnostics'. Versions expose artifact hashes and the derived capability summary — never source. */
@@ -9281,6 +9726,8 @@ export type Query = {
   appPlayerMarkupAccrued: Scalars['BigInt']['output'];
   /** Total player rate-card markup credited to this app's org wallet (`markup_payout` rows, mirrored as CREDIT events on the ledger), in micro-USD, exact. Cents-era accruals from before the ledger are included. Requires 'view_billing'. */
   appPlayerMarkupAccruedMicrousd: Scalars['BigInt']['output'];
+  /** Searches players who hold an access record in an app by exact numeric userId (ordered first when query is numeric) or case-insensitive gamertag prefix, with an optional status filter ('active', 'suspended', or 'revoked'). Returns only public player fields (never email or private account data) paired with access status, suspension expiry, tier, and updatedAt. Requires 'moderate_players', 'moderate_safety', or 'manage_access_tiers' on the app; super admins bypass. Relay cursor connection; page with first/after. */
+  appPlayerModerationLookup: AppPlayerModerationConnection;
   /** Per-player usage aggregate for an app over a trailing window (top spenders / quota utilization): the compute units each player's mods used, and what the player was charged for this app. automationUnits and compileCount are legacy and always 0 for usage since the legacy engines were removed. Requires 'view_compute_diagnostics'. */
   appPlayerUsage: Array<AppPlayerUsageRow>;
   /** An app's own documents (its rules, an addendum), which its players accept on top of the platform's (recordPlayerConsents with the appId) before their next mint. Empty when the app requires none. Public. */
@@ -9289,6 +9736,10 @@ export type Query = {
   appRuntimeState: AppRuntimeState;
   /** An app's paid shared-environment subscription, or null when it has none (e.g. unpublished or on the free quota). Caller must be a member of the app's org. */
   appSharedSubscription: Maybe<AppSharedSubscription>;
+  /** The state of the Tebex seat store for one app: whether this environment holds a Tebex webhook secret and takes deliveries, whether it makes plans from Tebex test payments, and the Tebex packages that sell seats for this app with the seats each grants. Read it to check that your package is mapped to your app before you send a buyer to checkout. Crowded Kingdoms sets the mapping and the switches: ask Crowded Kingdoms to change one. The answer holds nothing of any other app. Two callers. A SERVER of the organization that owns the app, with an org token holding the scope seats:manage (`Authorization: Bearer cko_...`; the app in the token's app list, if it has one). AN ADMIN of that organization, with a session holding manage_players. A player's own token never reaches the field. Refused FORBIDDEN without the scope or the permission, and SCOPE_MISSING for an app the token's organization does not own or that is outside the token's app list. An admin of another organization is refused in the same words as for an app that does not exist. An archived app can still be read. */
+  appTebexSeats: AppTebexSeats;
+  /** The stored Tebex webhook events that Crowded Kingdoms tied to one app, newest first, a page at a time: each event's type, when it arrived, what was made of it, its transaction id and subscription reference, and the seat plan it made or changed. Read it to see what became of a payment. An event is tied to an app when it is applied, by the package it paid for or by an earlier event of the same payment. An event tied to no app is not in the list: a payment for a package that is not mapped to an app or is switched off, a declined payment, an event type Crowded Kingdoms does not handle, and an event that failed before it reached a plan. So a payment that is missing from the list often means that its package is not mapped: check appTebexSeats, then ask Crowded Kingdoms. Nothing about the buyer is stored, and the event's body is not returned. For a person only: an admin of the app's organization, with a session holding manage_players, or a Crowded Kingdoms operator. An org token is refused (ORG_TOKEN_NOT_ALLOWED), because the list holds the transaction ids of the app's store, and a player's own token never reaches the field. Refused FORBIDDEN without the permission, and an admin of another organization is refused in the same words as for an app that does not exist. BAD_USER_INPUT for an after that is not a cursor of this field. */
+  appTebexWebhookEvents: AppTebexWebhookEventsPage;
   /** Linear end-of-month egress projection for one shared app from calendar-month usage so far. Requires at least 3 elapsed days in the month before returning projected values. Requires the 'view_usage' org permission. */
   appUsageProjection: AppUsageProjection;
   /** Replication and GraphQL byte totals plus the top GraphQL operations for one app over the time range. Read-only reporting; the app must be linked to an environment in the org. Requires the 'view_usage' org permission. */
@@ -9495,7 +9946,7 @@ export type Query = {
   inputLogSessions: InputLogSessionConnection;
   /** OPERATOR: legal holds, newest first (at most 500), on one organization or account if given; only the ones that apply now unless includeReleased. */
   legalHolds: Array<LegalHold>;
-  /** Lists recorded voxel edits for the chunks of a region, grouped per chunk and paginated over chunks: a cube (center +/- maxDistance, by increasing distance) or a box between two corners (lowChunk and highChunk, at most 4,913 chunks, by x, y, z). It reads the edit log alone, so chunks whose grid was never stored are included. Edits a whole-chunk write has superseded (recorded before Chunk.voxelsUpdatedAt) are left out; the states it stored are listed. Each answer carries `completeThrough`, the time up to which the read is complete: a reader that keeps a region current passes it as the next read’s `since`. Pages are cut over the chunks that hold edits, so a chunk that loses its last edit while the pages are read (deleteVoxelUpdates, a whole-chunk write) can move a later chunk past a page: read the region again after such a removal. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only. */
+  /** Lists recorded voxel edits for the chunks of a region, grouped per chunk and paginated over chunks: a cube (center +/- maxDistance, by increasing distance) or a box between two corners (lowChunk and highChunk, at most 4,913 chunks, by x, y, z). It reads the edit log alone, so chunks whose grid was never stored are included. Edits a whole-chunk write has superseded (recorded before Chunk.voxelsUpdatedAt) are left out; the states it stored are listed. Each answer carries `completeThrough`, the time up to which the read is complete: a reader that keeps a region current passes it as the next read’s `since`. Pages are cut over the chunks that hold edits, so a chunk that loses its last edit while the pages are read (deleteVoxelUpdates, a whole-chunk write) can move a later chunk past a page: read the region again after such a removal. Read-only. Two callers may read. A player's game reads with the player's app token for the app; an app token reads its own app only. An organization's game server reads as itself, with an org token that holds the scope fleet:session (`Authorization: Bearer cko_...`, sent from the server with no Origin header), for an app the organization owns and that is in the token's app list if it has one. The server sends the same input and gets the same answer and the same rows as a player of the app, for any region of the app, so a server can read the ground it runs before it has a player. With an org token the read is refused FORBIDDEN without the scope or for an archived app, SCOPE_MISSING for an app that is not the organization's or is outside the token's app list, and UNAUTHENTICATED for a token that is revoked or expired. A server's read is metered under the app as a player's read of this field is, and it is counted in orgTokenOperations. */
   listVoxelUpdatesByDistance: VoxelUpdatesByDistanceResponse;
   /** Lists the recorded voxel edits of a single chunk (optionally only those at/after `since`), one per voxel position, ordered by position and paged by limit (default and most 65,536) and skip. Edits a whole-chunk write has superseded (recorded before Chunk.voxelsUpdatedAt) are left out; the states it stored are listed. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only. */
   listVoxels: Array<Voxel>;
@@ -9509,6 +9960,10 @@ export type Query = {
   memberRoles: Array<OrgRole>;
   /** PUBLIC: no authentication required. The metered rate card for a scope — every priced dimension with its unit, price, and free allowances. SHARED is organization usage billed to the org wallet; PLAYER is player compute billed to the player wallet. A dimension priced at 0 is metered but not charged. These are the rates in effect right now on this tier, which is what API ToS 4.1 undertakes to make available. Read-only. */
   meteredRateCard: Array<PublicRateCardEntryType>;
+  /** Look up one AI agent owned by the signed-in human account by user id, or null if not found. Session-only. */
+  myAgent: Maybe<AgentAccount>;
+  /** List all active AI agents owned by the signed-in human account. Session-only. */
+  myAgents: Array<AgentAccount>;
   /** The authenticated caller's own access record for a given app, or null if they have none. Requires authentication. Use this to check whether the current user is entitled to the app and on which tier; inspect status to distinguish active vs revoked. */
   myAppAccess: Maybe<AppUserAccess>;
   /** Apps the authenticated caller can see in their account: those owned by an org they are an active member of, OR those where they hold an active app_user_access grant. Requires authentication. Includes apps of any visibility/status (e.g. drafts the caller can access). Ordered newest-first. */
@@ -9553,6 +10008,8 @@ export type Query = {
   nearbyGridPermissions: Array<NearbyGridPermissions>;
   /** List every grid overlapping a chunk-coordinate bounding box: its gridId, its bounds and the caller's own permission keys on it. Player-safe: another user's keys need nearbyGridPermissions (app admin). The grid that decides a voxel edit in a chunk is the smallest box covering it (the lower gridId on a tie), and the edit needs update_voxel_data there. Requires an app-scoped token for the same app. */
   nearbyGrids: Array<NearbyGrid>;
+  /** What an organization may make of calls that are not metered in a minute, and whether an operator set that number for it. Such calls are its servers' calls with an org token that name no app, and its people's organization calls with a session; a call that names an app is metered and is not limited by this. Requires the 'view_usage' org permission (operators bypass). Read-only. */
+  orgApiCallLimit: OrgApiCallLimit;
   /** Where an organization stands against the cap for organizations without a funded wallet or auto-billing: its apps that are not archived, whether it is funded, and the cap (10, or null when funded). Requires the 'manage_apps' permission on the organization; super admins bypass. */
   orgAppLimit: OrgAppLimit;
   /** An org's off-session auto-billing configuration (enabled flag, recharge amount, low-water threshold, per-period cap, and last error). Requires the 'view_billing' org permission. */
@@ -9661,7 +10118,7 @@ export type Query = {
   sharedEnvPlans: Array<SharedEnvPlan>;
   /** Where sign-ins stand in the line, for the tickets a refused sign-in was handed (extensions.queue.ticket of a PLATFORM_BUSY answer from mintManagedPlayerToken, exchangeManagedPlayerAssertion or signInWithMinecraft). Use it to show a player their place and wait without trying the sign-in again: it attempts nothing, and costs the platform far less than a sign-in. Answers in the order asked, for at most 1000 tickets a call (BAD_REQUEST past that). When ready is true, try the sign-in with the ticket. When expired is true, try the sign-in without it. A string that is not a ticket answers as an expired one. Needs no credential: a ticket says nothing about who it is for, and is good only for the sign-in it was handed to. An org token, a session or no bearer at all may call it. Reads are counted by network address, in tickets: a game server can read the places of thousands of waiting players every second, and a string the platform did not sign counts for many tickets. An address past its count is refused RATE_LIMITED with extensions.retryAfterMs, the time to wait before asking again. */
   signInQueue: Array<SignInQueuePlace>;
-  /** OPERATOR ONLY. The sign-in line of this tier: whether it is on, how many wait, how fast it moves, the instances heard from, and the organizations whose own line somebody waits in. */
+  /** OPERATOR ONLY. The sign-in line of this tier: whether it is on and where that answer came from (source), how many wait, how fast it moves beside what the instances offer and which instance bounds it, the instances heard from, and the organizations whose own line somebody waits in. The switch is read from the database for this answer. */
   signInQueueState: SignInQueueState;
   /** Fetch one team by id. Errors if the id is not a team. */
   team: Group;
@@ -9707,7 +10164,7 @@ export type Query = {
   usersPaginated: UsersPage;
   /** Current server version and the minimum client version the server accepts. No authentication required. Compare your client build against minimumClientVersion before connecting and prompt an update if it is too old. */
   versionInfo: ServerVersionInfo;
-  /** Counts an app's recorded voxel edits (the voxel_updates log, one for each voxel position that holds an edit) and the chunks that hold them, and answers the newest createdAt among them: every edit of the app, or those in a box of chunks, those made in a time window, or both. For seeing how much a world's edit log holds, and how recent it is, before reading it or removing from it. Requires manage_apps on the app: call it with an app token of an account that holds it. */
+  /** Counts an app's recorded voxel edits (the voxel_updates log, one for each voxel position that holds an edit) and the chunks that hold them, and answers the newest createdAt among them: every edit of the app, or those in a box of chunks, those made in a time window, or both. For seeing how much a world's edit log holds, and how recent it is, before reading it or removing from it. Two callers may count. An account that holds manage_apps on the app counts with an app token of that account. An organization's game server counts as itself, with an org token that holds the scope fleet:session (`Authorization: Bearer cko_...`, sent from the server with no Origin header), for an app the organization owns and that is in the token's app list if it has one; the server needs no manage_apps. With an org token the count is refused FORBIDDEN without the scope or for an archived app, SCOPE_MISSING for an app that is not the organization's or is outside the token's app list, and UNAUTHENTICATED for a token that is revoked or expired. A server's count is metered under the app as an account's count is, and it is counted in orgTokenOperations. Removing edits (deleteVoxelUpdates) takes an account with manage_apps; an org token cannot remove edits. */
   voxelUpdateCount: VoxelUpdateCount;
   /** Returns entries from the immutable voxel edit history (voxel_updates_history) for an app, newest first, optionally filtered by user id and a changed-at time window. Returns up to `limit` entries (DEFAULT 500, max 50000) starting at `offset`. Requires a valid bearer token; app-scoped tokens are limited to their own app. Read-only. */
   voxelUpdateHistory: Array<VoxelUpdateHistoryEvent>;
@@ -9748,6 +10205,11 @@ export type QueryActorsConnectionArgs = {
   after?: InputMaybe<Scalars['String']['input']>;
   filter?: InputMaybe<ActorFilterInput>;
   first?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
+export type QueryAgentCredentialsArgs = {
+  agentUserId: Scalars['BigInt']['input'];
 };
 
 
@@ -9823,6 +10285,19 @@ export type QueryAppGraphqlOperationsArgs = {
 };
 
 
+export type QueryAppMemberRolesArgs = {
+  appId: Scalars['BigInt']['input'];
+};
+
+
+export type QueryAppModerationActionsArgs = {
+  after?: InputMaybe<Scalars['String']['input']>;
+  appId: Scalars['BigInt']['input'];
+  first?: InputMaybe<Scalars['Int']['input']>;
+  userId?: InputMaybe<Scalars['BigInt']['input']>;
+};
+
+
 export type QueryAppPlayerCodeAcquisitionsArgs = {
   appId: Scalars['BigInt']['input'];
 };
@@ -9850,6 +10325,15 @@ export type QueryAppPlayerMarkupAccruedMicrousdArgs = {
 };
 
 
+export type QueryAppPlayerModerationLookupArgs = {
+  after?: InputMaybe<Scalars['String']['input']>;
+  appId: Scalars['BigInt']['input'];
+  first?: InputMaybe<Scalars['Int']['input']>;
+  query?: InputMaybe<Scalars['String']['input']>;
+  status?: InputMaybe<Scalars['String']['input']>;
+};
+
+
 export type QueryAppPlayerUsageArgs = {
   appId: Scalars['BigInt']['input'];
   hours?: InputMaybe<Scalars['Int']['input']>;
@@ -9868,6 +10352,18 @@ export type QueryAppRuntimeStateArgs = {
 
 export type QueryAppSharedSubscriptionArgs = {
   appId: Scalars['BigInt']['input'];
+};
+
+
+export type QueryAppTebexSeatsArgs = {
+  appId: Scalars['BigInt']['input'];
+};
+
+
+export type QueryAppTebexWebhookEventsArgs = {
+  after?: InputMaybe<Scalars['String']['input']>;
+  appId: Scalars['BigInt']['input'];
+  first?: InputMaybe<Scalars['Int']['input']>;
 };
 
 
@@ -10408,6 +10904,7 @@ export type QueryManagedPlayerArgs = {
 export type QueryManagedPlayersArgs = {
   after?: InputMaybe<Scalars['String']['input']>;
   first?: InputMaybe<Scalars['Int']['input']>;
+  isAgent?: InputMaybe<Scalars['Boolean']['input']>;
   orgId: Scalars['BigInt']['input'];
   search?: InputMaybe<Scalars['String']['input']>;
 };
@@ -10420,6 +10917,11 @@ export type QueryMemberRolesArgs = {
 
 export type QueryMeteredRateCardArgs = {
   scope: RateScope;
+};
+
+
+export type QueryMyAgentArgs = {
+  userId: Scalars['BigInt']['input'];
 };
 
 
@@ -10472,6 +10974,11 @@ export type QueryNearbyGridPermissionsArgs = {
 
 export type QueryNearbyGridsArgs = {
   input: NearbyGridsInput;
+};
+
+
+export type QueryOrgApiCallLimitArgs = {
+  orgId: Scalars['BigInt']['input'];
 };
 
 
@@ -11125,6 +11632,8 @@ export type SafetyReport = {
   reportId: Scalars['BigInt']['output'];
   /** The reported player’s actor, when the report named one. */
   reportedActorUuid: Maybe<Scalars['String']['output']>;
+  /** Whether the reported account is a platform-marked AI agent (org-owned or person-owned). */
+  reportedIsAgent: Scalars['Boolean']['output'];
   /** Who is reported. */
   reportedUserId: Scalars['BigInt']['output'];
   /** Who reported. */
@@ -11596,6 +12105,40 @@ export type SetAllowancePoolInput = {
   reason: Scalars['String']['input'];
 };
 
+/** The tier's limit on calls that are not metered: its switch, its number, or both. */
+export type SetApiCallLimitInput = {
+  /** Calls a minute for an organization's servers, for its people and for a person, where the organization has no number of its own, 1 to 1,000,000. Left out: as it is. */
+  callsPerMinute?: InputMaybe<Scalars['Int']['input']>;
+  /** True to switch the limit on, false to switch it off. Left out: as it is. */
+  enabled?: InputMaybe<Scalars['Boolean']['input']>;
+  /** Why, kept with the setting. */
+  reason: Scalars['String']['input'];
+};
+
+/** The date from which calls to the Application API are billed as they were sent. */
+export type SetApiUsageMeasureInput = {
+  /** True to remove the date: calls are then billed on the earlier measure again, from a few seconds after the change. */
+  off?: InputMaybe<Scalars['Boolean']['input']>;
+  /** Why, for the audit (billing_rate_changes). */
+  reason: Scalars['String']['input'];
+  /** The first instant billed as sent, at least five minutes from now. Omit with off: true to remove the date. */
+  sentFrom?: InputMaybe<Scalars['DateTime']['input']>;
+};
+
+/** Update an application’s AI agent admission policy. Disabling a class immediately ends active app tokens for that class of agents on GraphQL, realtime servers and ck-exec. */
+export type SetAppAgentPolicyInput = {
+  /** Optional access tier id automatically granted to AI agents entering this app (must belong to this app and not be archived). Omit to leave unchanged; set clearAgentDefaultTier=true to reset to the standard free default tier. */
+  agentDefaultTierId?: InputMaybe<Scalars['BigInt']['input']>;
+  /** Whether external person-owned AI agents (user_agent) may enter this app. Omit to leave unchanged. */
+  allowExternalAgents?: InputMaybe<Scalars['Boolean']['input']>;
+  /** Whether the organization’s own AI agents (org_managed with isAgent=true) may enter this app. Omit to leave unchanged. */
+  allowOrgAgents?: InputMaybe<Scalars['Boolean']['input']>;
+  /** Numeric id of the app to configure. */
+  appId: Scalars['BigInt']['input'];
+  /** Set true to clear agentDefaultTierId so AI agents receive the standard free default access tier. */
+  clearAgentDefaultTier?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
 /** Register/update an app's OAuth client settings for the portal handoff (requires manage_apps on the app). */
 export type SetAppClientSettingsInput = {
   appId: Scalars['BigInt']['input'];
@@ -11866,6 +12409,18 @@ export type SetMemberRolesInput = {
   userId: Scalars['BigInt']['input'];
 };
 
+/** An organization's own number of calls a minute that are not metered, or its return to the tier's. */
+export type SetOrgApiCallLimitInput = {
+  /** Calls a minute, 1 to 1,000,000. Required unless clear is true. */
+  callsPerMinute?: InputMaybe<Scalars['Int']['input']>;
+  /** True to remove the organization's own number, so it has the tier's again and its servers are counted against its owner as well. */
+  clear?: InputMaybe<Scalars['Boolean']['input']>;
+  /** The organization (BigInt as a decimal string). */
+  orgId: Scalars['BigInt']['input'];
+  /** Why, kept with the number. */
+  reason: Scalars['String']['input'];
+};
+
 /** An organization's own compute ceiling, or its return to the platform's default. */
 export type SetOrgComputeCeilingInput = {
   /** True to remove the organization's own ceiling, so its apps go back to the platform's default. */
@@ -12029,6 +12584,16 @@ export type SetSeatPlanRevokedInput = {
   revoked: Scalars['Boolean']['input'];
 };
 
+/** The date from which the calls an organization's own servers make, naming an app, are billed. */
+export type SetServerCallBillingInput = {
+  /** The first instant billed, at least five minutes from now. Omit with off: true to remove the date. */
+  from?: InputMaybe<Scalars['DateTime']['input']>;
+  /** True to remove the date: such calls are then recorded and not billed again, from a few seconds after the change. */
+  off?: InputMaybe<Scalars['Boolean']['input']>;
+  /** Why, for the audit (billing_rate_changes). */
+  reason: Scalars['String']['input'];
+};
+
 /** Set the per-app team creation/membership policy (app-admin only). */
 export type SetTeamPolicyInput = {
   /** The app (tenant) whose team policy to set. */
@@ -12097,6 +12662,25 @@ export type SharedEnvPlan = {
   status: Scalars['String']['output'];
 };
 
+/** Sign an AI agent into an application using its `cka_` credential in the Authorization header. */
+export type SignInAgentInput = {
+  /** Target application id to enter. */
+  appId: Scalars['BigInt']['input'];
+  /** Optional anchor session lifetime in seconds (60 to 604800, default 86400). App tokens refresh via refreshAppToken until this anchor expires. */
+  sessionTtlSeconds?: InputMaybe<Scalars['Int']['input']>;
+};
+
+/** The instance whose offer bounds how fast the sign-in line moves: the one that can take the least for each sign-in it is sent. */
+export type SignInQueueBound = {
+  __typename?: 'SignInQueueBound';
+  /** The instance, as in instances. */
+  instance: Scalars['String']['output'];
+  /** Sign-ins a second it says it can take. */
+  ratePerSecond: Scalars['Float']['output'];
+  /** Its share of the tier's sign-ins, from 0 to 1. Near 1 beside other instances, the sign-ins are reaching it alone. */
+  share: Scalars['Float']['output'];
+};
+
 /** An API instance, as the sign-in line hears from it. */
 export type SignInQueueInstance = {
   __typename?: 'SignInQueueInstance';
@@ -12108,6 +12692,8 @@ export type SignInQueueInstance = {
   mojangRatePerSecond: Scalars['Float']['output'];
   /** Sign-ins a second it says it can take. */
   ratePerSecond: Scalars['Float']['output'];
+  /** Sign-ins a second it says it is sending on to its sign-in lane: where the balancer sends sign-ins, seen from this instance. */
+  takingPerSecond: Scalars['Float']['output'];
 };
 
 /** An organization's own line: its players waiting because it is over its sign-ins a minute. */
@@ -12134,11 +12720,15 @@ export type SignInQueuePlace = {
   ready: Scalars['Boolean']['output'];
 };
 
-/** The sign-in line of this tier, for an operator: whether it is on, how long it is, how fast it moves, and who is heard from. */
+/** The sign-in line of this tier, for an operator: whether it is on and where that answer came from, how long it is, how fast it moves, and who is heard from. */
 export type SignInQueueState = {
   __typename?: 'SignInQueueState';
-  /** Whether the line is switched on (setSignInQueue). Off, sign-in behaves as it did before there was a line. */
+  /** The instance whose offer bounds ratePerSecond, with its share of the sign-ins. Null when the rate is the sum of the offers because no instance is being sent a sign-in. */
+  boundBy: Maybe<SignInQueueBound>;
+  /** Whether the line is switched on (setSignInQueue), as the instance that answered acts on it. Off, sign-in behaves as it did before there was a line. */
   enabled: Scalars['Boolean']['output'];
+  /** For how many seconds, without a break, the instance that answered has seen somebody waiting in the line while it moved at under six tenths of offeredPerSecond. 0 when that is not so. */
+  heldBackSeconds: Scalars['Int']['output'];
   /** The instances heard from in the last five seconds. */
   instances: Array<SignInQueueInstance>;
   /** How many sign-ins wait in the line for the tier. */
@@ -12147,13 +12737,35 @@ export type SignInQueueState = {
   mojangLength: Scalars['Int']['output'];
   /** Checks a second the instances may ask of Mojang between them. 0 while every instance is backing off. */
   mojangRatePerSecond: Scalars['Float']['output'];
+  /** Sign-ins a second the instances heard from in the last five seconds say they can take between them. ratePerSecond well under this, while somebody waits, means the sign-ins are reaching few of the instances: boundBy says which. */
+  offeredPerSecond: Scalars['Float']['output'];
   /** The organizations whose own line somebody waits in, at most 256 of them. */
   organizations: Array<SignInQueueOrganization>;
-  /** Sign-ins a second the line moves at: the sum of what the instances heard from in the last five seconds say they can take. */
+  /** Sign-ins a second the line moves at: what the instances that are sent sign-ins can take. It is the sum of what the instances say they can take when each is sent its share, and less when the sign-ins reach few of them. */
   ratePerSecond: Scalars['Float']['output'];
   /** Whether the instance that answered reaches the shared store. False, that instance signs players in without a line until it does. */
   reachable: Scalars['Boolean']['output'];
+  /** The reason given when the switch was last set. Null when no operator has set it. */
+  reason: Maybe<Scalars['String']['output']>;
+  /** When the switch was last set. Null when no operator has. */
+  setAt: Maybe<Scalars['DateTime']['output']>;
+  /** The operator who last set the switch. Null when no operator has set it. */
+  setBy: Maybe<Scalars['BigInt']['output']>;
+  /** Where enabled came from: the row an operator set, or a fallback because there is no row to go by. */
+  source: SignInQueueSwitchSource;
+  /** A sentence on where enabled came from and, for a fallback, what to do about it. */
+  sourceDetail: Scalars['String']['output'];
+  /** Whether the copy of the switch in the shared store says the same as enabled. Null when the instance that answered cannot reach the store. False for a moment after the store restarted or after the switch was set: each instance puts the copy right within a second, and enabled is what the instances act on meanwhile. */
+  storeAgrees: Maybe<Scalars['Boolean']['output']>;
 };
+
+/** Where the answer to "is the sign-in line on" came from, on the instance that answered. */
+export enum SignInQueueSwitchSource {
+  /** No operator has set the switch on this tier, or the instance could not read it. sourceDetail says which, and what the instance does meanwhile. */
+  Fallback = 'FALLBACK',
+  /** The row an operator set with setSignInQueue. It is kept in the database, so it stays as set across a restart of the shared store. */
+  Row = 'ROW'
+}
 
 /** A Minecraft player signing in to one of Crowded Kingdoms’ own apps (signInWithMinecraft). */
 export type SignInWithMinecraftInput = {
@@ -12659,19 +13271,19 @@ export type UpdateAvatarAppStateInput = {
   appId: Scalars['BigInt']['input'];
   /** Avatar whose per-app state to write; must be owned by the caller. Required. BigInt sent as a decimal string. */
   avatarId: Scalars['BigInt']['input'];
-  /** Per-app avatar state as base64-encoded binary. Send null (or omit) to clear it. */
+  /** Per-app avatar state as base64-encoded binary, at most 1,048,576 base64 characters (about 768 KiB of binary). Send null (or omit) to clear it. */
   state?: InputMaybe<Scalars['String']['input']>;
 };
 
 export type UpdateAvatarInput = {
-  /** New avatar name, or omit to leave unchanged. */
+  /** New avatar name, at most 64 characters, or omit to leave unchanged. */
   name?: InputMaybe<Scalars['String']['input']>;
 };
 
 export type UpdateAvatarStateInput = {
-  /** New owner-only private state blob (base64-encoded binary), or omit to leave unchanged. */
+  /** New owner-only private state blob (base64-encoded binary, at most 1,048,576 base64 characters, about 768 KiB of binary), or omit to leave unchanged. */
   privateState?: InputMaybe<Scalars['String']['input']>;
-  /** New public state blob (base64-encoded binary), or omit to leave unchanged. */
+  /** New public state blob (base64-encoded binary, at most 1,048,576 base64 characters, about 768 KiB of binary), or omit to leave unchanged. */
   publicState?: InputMaybe<Scalars['String']['input']>;
 };
 
@@ -12737,6 +13349,18 @@ export type UpdateManagedPlayerInput = {
   orgId: Scalars['BigInt']['input'];
 };
 
+/** Update a person-owned AI agent’s display name or disable/enable state. */
+export type UpdateMyAgentInput = {
+  /** True disables the agent and immediately ends all live sessions; false lifts an owner-set disable (a platform block stays an operator’s to lift). */
+  disabled?: InputMaybe<Scalars['Boolean']['input']>;
+  /** New disambiguation (at most 128 characters). */
+  disambiguation?: InputMaybe<Scalars['String']['input']>;
+  /** New display name (at most 64 characters). */
+  gamertag?: InputMaybe<Scalars['String']['input']>;
+  /** The AI agent user id to update. */
+  userId: Scalars['BigInt']['input'];
+};
+
 export type UpdateOrgRoleInput = {
   /** New description; omit to leave unchanged. */
   description?: InputMaybe<Scalars['String']['input']>;
@@ -12755,7 +13379,7 @@ export type UpdateOrgTokenInput = {
   isActive?: InputMaybe<Scalars['Boolean']['input']>;
   /** New label; omit to leave unchanged. */
   label?: InputMaybe<Scalars['String']['input']>;
-  /** Replace the token's scopes ('players:mint', 'players:manage'); omit to leave unchanged. */
+  /** Replace the token's scopes with these (the same scopes createOrgToken takes: 'players:mint', 'players:manage', 'fleet:session', 'seats:manage'); omit to leave unchanged. */
   scopes?: InputMaybe<Array<Scalars['String']['input']>>;
 };
 
@@ -12824,6 +13448,8 @@ export type User = {
   __typename?: 'User';
   /** The player's age bracket now: 'unknown' (no age given yet: recordPlayerAge), 'under_13', '13_15', '16_17' or '18_plus'. A CK account's comes from its birth month (counted from the month's last day, so it moves on that date); a managed player's from its organization. Private: null unless the caller is this user, a super-admin or an operator. */
   ageBracket: Maybe<Scalars['String']['output']>;
+  /** For a person-owned AI agent ("user_agent"), the Crowded Kingdoms user id of the adult human owner; null for everyone else. Private: null unless the caller is this agent, its owner, a super-admin or an operator. */
+  agentOwnerUserId: Maybe<Scalars['BigInt']['output']>;
   /** The country the player declared, or its organization asserted (ISO 3166-1 alpha-2); null when none was given. Private: null unless the caller is this user, a super-admin or an operator. */
   country: Maybe<Scalars['String']['output']>;
   /** Account creation timestamp (ISO-8601). */
@@ -12842,6 +13468,8 @@ export type User = {
   grantEarlyAccessOverride: Maybe<Scalars['Boolean']['output']>;
   /** Whether this account has a password set. Studio reads it to say "set a password" only to accounts that have none (magic-link and OAuth sign-ups); it used to say so to everyone. The hash itself never leaves the process. Private: null unless the caller is this user, a super-admin or an operator. */
   hasPassword: Maybe<Scalars['Boolean']['output']>;
+  /** Platform-managed AI agent mark. Public: true for every AI agent (org-owned or person-owned) and false for humans, so every player and game client can identify agents. */
+  isAgent: Scalars['Boolean']['output'];
   /** Whether the account email has been confirmed. Private: null unless the caller is this user, a super-admin or an operator. */
   isConfirmed: Maybe<Scalars['Boolean']['output']>;
   /** Company-employee flag that grants access to control-plane / operator features. Independent from is_super_admin. Private: null unless the caller is this user, a super-admin or an operator. */
@@ -12856,7 +13484,7 @@ export type User = {
   state: Maybe<Scalars['String']['output']>;
   /** Unique user id and primary key. BigInt serialized as a decimal string. */
   userId: Scalars['BigInt']['output'];
-  /** Account type: "direct" (a Crowded Kingdoms account), "org_managed" (a player an organization signs in itself; no email, password or wallet) or "deleted". Private: null unless the caller is this user, a super-admin or an operator. */
+  /** Account type: "direct" (a Crowded Kingdoms account), "org_managed" (a player or AI agent an organization signs in itself; no email, password or wallet), "user_agent" (a person-owned AI agent) or "deleted". Private: null unless the caller is this user, a super-admin or an operator. */
   userType: Maybe<Scalars['String']['output']>;
 };
 
