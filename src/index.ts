@@ -47,7 +47,7 @@
  */
 
 /** The published package version. Mirrors `package.json`. */
-export const VERSION = '18.45.0';
+export const VERSION = '18.46.1';
 
 export { LbCookieStore } from './lb-cookie-store.js';
 export {
