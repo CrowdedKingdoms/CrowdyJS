@@ -13,6 +13,25 @@ import {
   CreateAgentCredentialDocument,
   RevokeAgentCredentialDocument,
   SignInAgentDocument,
+  MyAgentReadinessDocument,
+  SetMyModelProviderConsentDocument,
+  ExternalAgentAppsDocument,
+  AvailableAgentModelsDocument,
+  AgentControllersDocument,
+  MyControlledAgentsDocument,
+  SetAgentAccessModeDocument,
+  GrantAgentControllerDocument,
+  RevokeAgentControllerDocument,
+  MyControllerPolicyDocument,
+  SendAgentCommandDocument,
+  AgentCommandsDocument,
+  PollAgentCommandsDocument,
+  AckAgentCommandDocument,
+  ReportAgentHeartbeatDocument,
+  AgentLiveStatusDocument,
+  MyAgentUsageDocument,
+  SetAgentSpendCapDocument,
+  AgentAuditEventsDocument,
   type MyAgentsQuery,
   type MyAgentQuery,
   type CreateMyAgentInput,
@@ -22,6 +41,33 @@ import {
   type AgentCredentialsQuery,
   type CreateAgentCredentialInput,
   type CreateAgentCredentialMutation,
+  type MyAgentReadinessQuery,
+  type SetMyModelProviderConsentInput,
+  type SetMyModelProviderConsentMutation,
+  type ExternalAgentAppsQuery,
+  type AvailableAgentModelsQuery,
+  type AgentControllersQuery,
+  type MyControlledAgentsQuery,
+  type SetAgentAccessModeInput,
+  type SetAgentAccessModeMutation,
+  type GrantAgentControllerInput,
+  type GrantAgentControllerMutation,
+  type RevokeAgentControllerInput,
+  type MyControllerPolicyQuery,
+  type SendAgentCommandInput,
+  type SendAgentCommandMutation,
+  type AgentCommandsQuery,
+  type AgentCommandStatus,
+  type PollAgentCommandsMutation,
+  type AckAgentCommandInput,
+  type AckAgentCommandMutation,
+  type ReportAgentHeartbeatInput,
+  type ReportAgentHeartbeatMutation,
+  type AgentLiveStatusQuery,
+  type MyAgentUsageQuery,
+  type SetAgentSpendCapInput,
+  type SetAgentSpendCapMutation,
+  type AgentAuditEventsQuery,
 } from '../generated/graphql.js';
 
 /** Prefix of every AI agent headless sign-in credential (`cka_<64hex>`). */
@@ -38,18 +84,9 @@ export interface AgentSignInOptions {
 }
 
 /**
- * AI agent registration, revocable `cka_` credential management, and headless sign-in
+ * AI agent registration, revocable `cka_` credential management, headless sign-in,
+ * controller ACLs, remote commands, live heartbeats, and per-agent spend tracking
  * — exposed as `client.agents`.
- *
- * - **Headless runtime sign-in:** call {@link signIn} from your agent runtime (Node, Bun,
- *   Deno, or a native/server worker — refused in browser pages) with a `cka_...` credential
- *   to receive and adopt a 30-minute app-scoped gameplay token and `playerPass`, then refresh
- *   via `client.portal.refresh()`.
- * - **Owner management (session-only):** verified 18+ human accounts use {@link list},
- *   {@link get}, {@link create}, {@link update}, {@link endSessions}, {@link delete}, and
- *   {@link credentials}/{@link createCredential}/{@link revokeCredential}. Organization
- *   admins with `manage_tokens` and `manage_players` can also manage `cka_` credentials for
- *   their org-owned AI agents.
  */
 export class AgentsAPI {
   constructor(
@@ -60,9 +97,6 @@ export class AgentsAPI {
   /**
    * Sign an AI agent into `appId` using its revocable `cka_` credential, adopting the
    * returned 30-minute app-scoped token and datacenter URLs onto this client.
-   *
-   * Refused in browser pages before any request is sent: agent credentials belong only in
-   * server/agent runtimes.
    */
   async signIn(
     appId: string,
@@ -119,7 +153,7 @@ export class AgentsAPI {
     return data.createMyAgent;
   }
 
-  /** Rename, disable or enable a person-owned AI agent. */
+  /** Update a person-owned AI agent's display name, description, defaultModel, paused, or disabled state. */
   async update(
     input: UpdateMyAgentInput,
   ): Promise<UpdateMyAgentMutation['updateMyAgent']> {
@@ -171,5 +205,208 @@ export class AgentsAPI {
         : {}),
     });
     return data.revokeAgentCredential;
+  }
+
+  // ── Workstream A: Readiness, Consent, App Picker & Models ──────────────────
+
+  /** Read the signed-in owner's AI agent readiness checklist, wallet balance, and app consents. */
+  async readiness(
+    appIds?: string[],
+  ): Promise<MyAgentReadinessQuery['myAgentReadiness']> {
+    const data = await this.api.request(MyAgentReadinessDocument, {
+      ...(appIds !== undefined ? { appIds } : {}),
+    });
+    return data.myAgentReadiness;
+  }
+
+  /** Record or revoke model provider-data consent for one app from a human session. */
+  async setModelProviderConsent(
+    input: SetMyModelProviderConsentInput,
+  ): Promise<SetMyModelProviderConsentMutation['setMyModelProviderConsent']> {
+    const data = await this.api.request(SetMyModelProviderConsentDocument, {
+      input,
+    });
+    return data.setMyModelProviderConsent;
+  }
+
+  /** Search live apps admitting external person-owned AI agents. */
+  async externalAgentApps(
+    options: { query?: string; limit?: number } = {},
+  ): Promise<ExternalAgentAppsQuery['externalAgentApps']> {
+    const data = await this.api.request(ExternalAgentAppsDocument, {
+      ...(options.query !== undefined ? { query: options.query } : {}),
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    });
+    return data.externalAgentApps;
+  }
+
+  /** List active billable models available for an agent's defaultModel setting. */
+  async availableModels(
+    appId?: string,
+  ): Promise<AvailableAgentModelsQuery['availableAgentModels']> {
+    const data = await this.api.request(AvailableAgentModelsDocument, {
+      ...(appId !== undefined ? { appId } : {}),
+    });
+    return data.availableAgentModels;
+  }
+
+  // ── Workstream B: Per-Agent Access Control Lists ───────────────────────────
+
+  /** List explicit ALLOWLIST controller entries for one owned AI agent. */
+  async controllers(
+    agentUserId: string,
+  ): Promise<AgentControllersQuery['agentControllers']> {
+    const data = await this.api.request(AgentControllersDocument, {
+      agentUserId,
+    });
+    return data.agentControllers;
+  }
+
+  /** List AI agents owned by other players that the signed-in user may control. */
+  async controlledAgents(): Promise<
+    MyControlledAgentsQuery['myControlledAgents']
+  > {
+    const data = await this.api.request(MyControlledAgentsDocument);
+    return data.myControlledAgents;
+  }
+
+  /** Set an owned AI agent's controller access mode and mode-level scopes. */
+  async setAccessMode(
+    input: SetAgentAccessModeInput,
+  ): Promise<SetAgentAccessModeMutation['setAgentAccessMode']> {
+    const data = await this.api.request(SetAgentAccessModeDocument, { input });
+    return data.setAgentAccessMode;
+  }
+
+  /** Grant or update an ALLOWLIST controller entry on an owned AI agent. */
+  async grantController(
+    input: GrantAgentControllerInput,
+  ): Promise<GrantAgentControllerMutation['grantAgentController']> {
+    const data = await this.api.request(GrantAgentControllerDocument, {
+      input,
+    });
+    return data.grantAgentController;
+  }
+
+  /** Revoke a delegated controller entry from an owned AI agent. */
+  async revokeController(input: RevokeAgentControllerInput): Promise<boolean> {
+    const data = await this.api.request(RevokeAgentControllerDocument, {
+      input,
+    });
+    return data.revokeAgentController;
+  }
+
+  /** Agent app-token only: read this agent's candidate controller policy for the token's app. */
+  async myControllerPolicy(
+    appId?: string,
+  ): Promise<MyControllerPolicyQuery['myControllerPolicy']> {
+    const data = await this.api.request(MyControllerPolicyDocument, {
+      ...(appId !== undefined ? { appId } : {}),
+    });
+    return data.myControllerPolicy;
+  }
+
+  // ── Workstream C: Remote Command Queue & Live Telemetry ────────────────────
+
+  /** Queue a structured remote command for an AI agent (owner or authorized controller). */
+  async sendCommand(
+    input: SendAgentCommandInput,
+  ): Promise<SendAgentCommandMutation['sendAgentCommand']> {
+    const data = await this.api.request(SendAgentCommandDocument, { input });
+    return data.sendAgentCommand;
+  }
+
+  /** List recent remote commands and execution outcomes for an AI agent. */
+  async commands(
+    agentUserId: string,
+    options: { limit?: number; status?: AgentCommandStatus; appId?: string } = {},
+  ): Promise<AgentCommandsQuery['agentCommands']> {
+    const data = await this.api.request(AgentCommandsDocument, {
+      agentUserId,
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      ...(options.status !== undefined ? { status: options.status } : {}),
+      ...(options.appId !== undefined ? { appId: options.appId } : {}),
+    });
+    return data.agentCommands;
+  }
+
+  /** Agent app-token only: poll pending remote commands and transition queued commands to acked. */
+  async pollCommands(
+    limit?: number,
+  ): Promise<PollAgentCommandsMutation['pollAgentCommands']> {
+    const data = await this.api.request(PollAgentCommandsDocument, {
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    return data.pollAgentCommands;
+  }
+
+  /** Agent app-token only: report execution status and summary for a polled remote command. */
+  async ackCommand(
+    input: AckAgentCommandInput,
+  ): Promise<AckAgentCommandMutation['ackAgentCommand']> {
+    const data = await this.api.request(AckAgentCommandDocument, { input });
+    return data.ackAgentCommand;
+  }
+
+  /** Agent app-token only: publish a live telemetry heartbeat for Studio status cards. */
+  async reportHeartbeat(
+    input: ReportAgentHeartbeatInput,
+  ): Promise<ReportAgentHeartbeatMutation['reportAgentHeartbeat']> {
+    const data = await this.api.request(ReportAgentHeartbeatDocument, {
+      input,
+    });
+    return data.reportAgentHeartbeat;
+  }
+
+  /** Read the latest live heartbeat status and saved waypoints for an AI agent. */
+  async liveStatus(
+    agentUserId: string,
+    appId?: string,
+  ): Promise<AgentLiveStatusQuery['agentLiveStatus']> {
+    const data = await this.api.request(AgentLiveStatusDocument, {
+      agentUserId,
+      ...(appId !== undefined ? { appId } : {}),
+    });
+    return data.agentLiveStatus;
+  }
+
+  // ── Workstream D: Per-Agent Costs, Spend Caps & Activity Audit ─────────────
+
+  /** Read owner-session per-agent model/platform usage breakdown and active caps. */
+  async usage(
+    agentUserId: string,
+    options: { appId?: string; windowDays?: number; recentLimit?: number } = {},
+  ): Promise<MyAgentUsageQuery['myAgentUsage']> {
+    const data = await this.api.request(MyAgentUsageDocument, {
+      agentUserId,
+      ...(options.appId !== undefined ? { appId: options.appId } : {}),
+      ...(options.windowDays !== undefined
+        ? { windowDays: options.windowDays }
+        : {}),
+      ...(options.recentLimit !== undefined
+        ? { recentLimit: options.recentLimit }
+        : {}),
+    });
+    return data.myAgentUsage;
+  }
+
+  /** Set or clear per-agent UTC-day and UTC-month model spend caps (micro-USD). */
+  async setSpendCap(
+    input: SetAgentSpendCapInput,
+  ): Promise<SetAgentSpendCapMutation['setAgentSpendCap']> {
+    const data = await this.api.request(SetAgentSpendCapDocument, { input });
+    return data.setAgentSpendCap;
+  }
+
+  /** Read chronological sign-in, credential, ACL, pause, and spend-cap audit events. */
+  async auditEvents(
+    agentUserId: string,
+    limit?: number,
+  ): Promise<AgentAuditEventsQuery['agentAuditEvents']> {
+    const data = await this.api.request(AgentAuditEventsDocument, {
+      agentUserId,
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    return data.agentAuditEvents;
   }
 }
