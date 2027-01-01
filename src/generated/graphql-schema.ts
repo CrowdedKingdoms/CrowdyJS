@@ -65,6 +65,16 @@ export type AccountErasure = {
   userId: Scalars['BigInt']['output'];
 };
 
+/** Acknowledge or update the execution status of a polled remote command. */
+export type AckAgentCommandInput = {
+  /** Command id to update. */
+  commandId: Scalars['BigInt']['input'];
+  /** Optional concise outcome summary (at most 500 characters). */
+  resultSummary?: InputMaybe<Scalars['String']['input']>;
+  /** New lifecycle status (RUNNING, COMPLETED, FAILED, or CANCELLED). */
+  status: AgentCommandStatus;
+};
+
 export type Actor = {
   __typename?: 'Actor';
   /** App (game) this actor belongs to. BigInt serialized as a decimal string. */
@@ -241,27 +251,69 @@ export type AdmitAppCodeInput = {
   versionRange?: InputMaybe<Scalars['String']['input']>;
 };
 
+/** Who may view or send remote commands to an AI agent. OWNER_ONLY (default) is fail-closed; non-owner controllers must always be verified 18+ human accounts. */
+export enum AgentAccessMode {
+  Allowlist = 'ALLOWLIST',
+  Friends = 'FRIENDS',
+  Group = 'GROUP',
+  OwnerOnly = 'OWNER_ONLY',
+  PublicOptIn = 'PUBLIC_OPT_IN'
+}
+
 /** An AI agent account owned by a verified adult human ("user_agent") or an organization ("org_managed" with isAgent=true). Agents have no email, password, age or country and sign in headlessly for short-lived app tokens. */
 export type AgentAccount = {
   __typename?: 'AgentAccount';
+  /** Optional app id scoping GROUP or FRIENDS controller mode. */
+  accessAppId: Maybe<Scalars['BigInt']['output']>;
+  /** Optional CK group id when accessMode is GROUP. */
+  accessGroupId: Maybe<Scalars['BigInt']['output']>;
+  /** Active controller access mode (default OWNER_ONLY). */
+  accessMode: AgentAccessMode;
   /** When the agent account was created (ISO-8601). */
   createdAt: Scalars['DateTime']['output'];
+  /** Optional per-agent UTC-day spend cap in micro-USD (1,000,000 = $1), or null. */
+  dailySpendCapMicrousd: Maybe<Scalars['BigInt']['output']>;
+  /** Optional preferred model identifier for this agent. */
+  defaultModel: Maybe<Scalars['String']['output']>;
+  /** Optional player-facing description or notes for this agent. */
+  description: Maybe<Scalars['String']['output']>;
   /** Whether the agent is currently disabled (by its owner, its organization or a platform block). */
   disabled: Scalars['Boolean']['output'];
   /** Optional discriminator paired with gamertag to form a unique handle. */
   disambiguation: Maybe<Scalars['String']['output']>;
   /** For an org-owned agent, the organization’s external identifier; null for a person-owned agent. */
   externalId: Maybe<Scalars['String']['output']>;
+  /** Scopes granted to adult friends when accessMode is FRIENDS. */
+  friendsScopes: Array<Scalars['String']['output']>;
   /** Public display name shown in worlds. */
   gamertag: Maybe<Scalars['String']['output']>;
+  /** Scopes granted to adult group members when accessMode is GROUP. */
+  groupScopes: Array<Scalars['String']['output']>;
   /** Always true: platform-managed AI agent mark. */
   isAgent: Scalars['Boolean']['output'];
+  /** Optional per-agent UTC-month spend cap in micro-USD (1,000,000 = $1), or null. */
+  monthlySpendCapMicrousd: Maybe<Scalars['BigInt']['output']>;
   /** The owning organization’s id for an org-owned agent; null for a person-owned agent. */
   orgId: Maybe<Scalars['BigInt']['output']>;
   /** The adult human owner’s user id for a person-owned agent; null for an org-owned agent. */
   ownerUserId: Maybe<Scalars['BigInt']['output']>;
+  /** True when paused by its owner (halting /v1/model/* calls with AGENT_PAUSED without revoking credentials). */
+  paused: Scalars['Boolean']['output'];
+  /** Scopes granted to verified 18+ players when accessMode is PUBLIC_OPT_IN. */
+  publicScopes: Array<Scalars['String']['output']>;
   /** The agent’s Crowded Kingdoms user id (BigInt serialized as a decimal string). */
   userId: Scalars['BigInt']['output'];
+};
+
+/** Per-app model provider data consent state for an adult human account. */
+export type AgentAppConsentStatus = {
+  __typename?: 'AgentAppConsentStatus';
+  /** Numeric app id (BigInt serialized as a decimal string). */
+  appId: Scalars['BigInt']['output'];
+  /** True when provider-data consent is currently accepted. */
+  consented: Scalars['Boolean']['output'];
+  /** Timestamp when consent was recorded, or null if not accepted. */
+  consentedAt: Maybe<Scalars['DateTime']['output']>;
 };
 
 /** Short-lived single-use human decision bound to one tool call and canonical argument hash. */
@@ -320,6 +372,31 @@ export type AgentApprovalEvent = AgentEventBase & {
   type: CrowdyStudioAgentEventType;
   /** Versioned event payload contract. */
   version: Scalars['String']['output'];
+};
+
+/** One audit timeline event for an AI agent (sign-in, credential, ACL, pause, or cap change). */
+export type AgentAuditEvent = {
+  __typename?: 'AgentAuditEvent';
+  /** Actor user id who triggered the event, if applicable. */
+  actorUserId: Maybe<Scalars['BigInt']['output']>;
+  /** AI agent user id. */
+  agentUserId: Scalars['BigInt']['output'];
+  /** Associated app id, if applicable. */
+  appId: Maybe<Scalars['BigInt']['output']>;
+  /** When the event occurred. */
+  createdAt: Scalars['DateTime']['output'];
+  /** Associated agent credential id, if applicable. */
+  credentialId: Maybe<Scalars['BigInt']['output']>;
+  /** Human-readable credential label at the time of the event. */
+  credentialLabel: Maybe<Scalars['String']['output']>;
+  /** Optional JSON detail summary. */
+  detailJson: Maybe<Scalars['String']['output']>;
+  /** Unique audit event id. */
+  eventId: Scalars['BigInt']['output'];
+  /** Event type (sign_in, credential_created, credential_revoked, acl_updated, controller_granted, controller_revoked, spend_cap_updated, paused, resumed, sessions_ended). */
+  eventType: Scalars['String']['output'];
+  /** Two-letter territory code observed on sign-in, if applicable. */
+  territoryCode: Maybe<Scalars['String']['output']>;
 };
 
 /** Complete platform-funded budget across turn, session, and player-day dimensions. */
@@ -423,6 +500,116 @@ export type AgentCheckpointFile = {
   target: Scalars['String']['output'];
 };
 
+/** Structured remote control command kind for an AI agent. */
+export enum AgentCommandKind {
+  Come = 'COME',
+  EndSessions = 'END_SESSIONS',
+  Follow = 'FOLLOW',
+  Instruct = 'INSTRUCT',
+  NavigateWaypoint = 'NAVIGATE_WAYPOINT',
+  Pause = 'PAUSE',
+  Resume = 'RESUME',
+  Stay = 'STAY',
+  Stop = 'STOP'
+}
+
+/** Whether a remote command interrupts the active task immediately (PREEMPT) or queues next (QUEUE). */
+export enum AgentCommandPriority {
+  Preempt = 'PREEMPT',
+  Queue = 'QUEUE'
+}
+
+/** One remote control command queued for or executed by an AI agent. */
+export type AgentCommandRecord = {
+  __typename?: 'AgentCommandRecord';
+  /** Target AI agent user id. */
+  agentUserId: Scalars['BigInt']['output'];
+  /** Optional target app id. */
+  appId: Maybe<Scalars['BigInt']['output']>;
+  /** Unique command id. */
+  commandId: Scalars['BigInt']['output'];
+  /** When the command was queued. */
+  createdAt: Scalars['DateTime']['output'];
+  /** Public gamertag of the issuer. */
+  issuedByGamertag: Maybe<Scalars['String']['output']>;
+  /** User id of the owner or authorized controller who issued this command. */
+  issuedByUserId: Scalars['BigInt']['output'];
+  /** Command kind. */
+  kind: AgentCommandKind;
+  /** JSON-encoded command payload (e.g. instruction text or waypoint name). */
+  payloadJson: Scalars['String']['output'];
+  /** Preempt vs queue priority. */
+  priority: AgentCommandPriority;
+  /** Short completion or error summary reported by the runner. */
+  resultSummary: Maybe<Scalars['String']['output']>;
+  /** Command source ("studio" or "game"). */
+  source: Scalars['String']['output'];
+  /** Current command lifecycle status. */
+  status: AgentCommandStatus;
+  /** When the command was last updated. */
+  updatedAt: Scalars['DateTime']['output'];
+};
+
+/** Lifecycle status of a remote AI agent command. */
+export enum AgentCommandStatus {
+  Acked = 'ACKED',
+  Cancelled = 'CANCELLED',
+  Completed = 'COMPLETED',
+  Failed = 'FAILED',
+  Queued = 'QUEUED',
+  Running = 'RUNNING'
+}
+
+/** One delegated adult human controller entry on an AI agent’s ACL. */
+export type AgentControllerGrant = {
+  __typename?: 'AgentControllerGrant';
+  /** Target AI agent user id. */
+  agentUserId: Scalars['BigInt']['output'];
+  /** Optional app id scoping this grant; null applies across all apps. */
+  appId: Maybe<Scalars['BigInt']['output']>;
+  /** Delegated adult human controller user id. */
+  controllerUserId: Scalars['BigInt']['output'];
+  /** When this grant was created. */
+  createdAt: Scalars['DateTime']['output'];
+  /** Controller’s optional disambiguation. */
+  disambiguation: Maybe<Scalars['String']['output']>;
+  /** Controller’s public gamertag. */
+  gamertag: Maybe<Scalars['String']['output']>;
+  /** Granted control scopes (subset of read:status, command:stop, command:movement, command:instruct). */
+  scopes: Array<Scalars['String']['output']>;
+  /** When this grant was last updated. */
+  updatedAt: Scalars['DateTime']['output'];
+};
+
+/** Authoritative controller policy returned to an authenticated AI agent app token (or game server acting on its session) for one app. */
+export type AgentControllerPolicy = {
+  __typename?: 'AgentControllerPolicy';
+  /** Configured group id when accessMode is GROUP. */
+  accessGroupId: Maybe<Scalars['BigInt']['output']>;
+  /** Configured controller access mode. */
+  accessMode: AgentAccessMode;
+  /** AI agent user id. */
+  agentUserId: Scalars['BigInt']['output'];
+  /** App id this policy was resolved for. */
+  appId: Scalars['BigInt']['output'];
+  /** Age-unfiltered candidate controller entries (explicit allowlist plus resolved contacts/group members for this app, excluding owner-blocked users). Do not trust as age-verified; 18+ checks run on sendAgentCommand and authoritative game servers. */
+  controllers: Array<ResolvedAgentController>;
+  /** Owner-selected default model ID, if any. */
+  defaultModel: Maybe<Scalars['String']['output']>;
+  /** Scopes granted to adult friends when accessMode is FRIENDS. */
+  friendsScopes: Array<Scalars['String']['output']>;
+  /** Scopes granted to adult group members when accessMode is GROUP. */
+  groupScopes: Array<Scalars['String']['output']>;
+  /** Owner’s public gamertag. */
+  ownerGamertag: Maybe<Scalars['String']['output']>;
+  /** Adult human owner user id (null for org-owned agents). */
+  ownerUserId: Maybe<Scalars['BigInt']['output']>;
+  /** Whether the owner currently has this agent paused. */
+  paused: Scalars['Boolean']['output'];
+  /** Scopes granted to any verified 18+ player when accessMode is PUBLIC_OPT_IN. */
+  publicScopes: Array<Scalars['String']['output']>;
+};
+
 /** Metadata for a revocable AI agent sign-in credential (`cka_...`). The plaintext secret is returned once at creation and stored SHA-256 hashed at rest. */
 export type AgentCredential = {
   __typename?: 'AgentCredential';
@@ -495,6 +682,14 @@ export type AgentEventEdge = {
   /** Typed durable event node. */
   node: CrowdyStudioAgentEvent;
 };
+
+/** Current runtime activity mode reported by an AI agent runner. */
+export enum AgentHeartbeatMode {
+  Active = 'ACTIVE',
+  Following = 'FOLLOWING',
+  Paused = 'PAUSED',
+  Standby = 'STANDBY'
+}
 
 /** Short-lived context-bound capability. The model cannot create, widen, or renew it. */
 export type AgentLease = {
@@ -605,6 +800,37 @@ export type AgentLifecycleEvent = AgentEventBase & {
   version: Scalars['String']['output'];
 };
 
+/** Live telemetry heartbeat reported by an AI agent runner for one app. */
+export type AgentLiveStatus = {
+  __typename?: 'AgentLiveStatus';
+  /** Currently executing skill name, if any. */
+  activeSkill: Maybe<Scalars['String']['output']>;
+  /** Current high-level task description, if any. */
+  activeTask: Maybe<Scalars['String']['output']>;
+  /** AI agent user id. */
+  agentUserId: Scalars['BigInt']['output'];
+  /** App id this heartbeat came from. */
+  appId: Scalars['BigInt']['output'];
+  /** Reported runtime mode (STANDBY, ACTIVE, FOLLOWING, PAUSED). */
+  mode: AgentHeartbeatMode;
+  /** True when updatedAt is within the last 60 seconds. */
+  online: Scalars['Boolean']['output'];
+  /** JSON object string of position ({ x, y, z, dimension }). */
+  positionJson: Maybe<Scalars['String']['output']>;
+  /** Short progress string, if any. */
+  progress: Maybe<Scalars['String']['output']>;
+  /** Agent runner version string. */
+  runnerVersion: Maybe<Scalars['String']['output']>;
+  /** JSON array/object string of notable inventory items. */
+  topInventoryJson: Maybe<Scalars['String']['output']>;
+  /** Timestamp of the most recent heartbeat. */
+  updatedAt: Scalars['DateTime']['output'];
+  /** JSON object string of vitals ({ health, food }). */
+  vitalsJson: Maybe<Scalars['String']['output']>;
+  /** JSON array/object string of saved waypoints. */
+  waypointsJson: Maybe<Scalars['String']['output']>;
+};
+
 /** Typed bounded user or assistant text event. */
 export type AgentMessageEvent = AgentEventBase & {
   __typename?: 'AgentMessageEvent';
@@ -630,6 +856,42 @@ export type AgentMessageEvent = AgentEventBase & {
   type: CrowdyStudioAgentEventType;
   /** Versioned event payload contract. */
   version: Scalars['String']['output'];
+};
+
+/** Model spend and token breakdown for one model ID. */
+export type AgentModelUsageBreakdown = {
+  __typename?: 'AgentModelUsageBreakdown';
+  /** Rate-carded charge in micro-USD (1,000,000 = $1). */
+  chargeMicrousd: Scalars['BigInt']['output'];
+  /** Total completion tokens. */
+  completionTokens: Scalars['BigInt']['output'];
+  /** Requested model identifier. */
+  modelId: Scalars['String']['output'];
+  /** Total prompt tokens. */
+  promptTokens: Scalars['BigInt']['output'];
+  /** Total reasoning tokens. */
+  reasoningTokens: Scalars['BigInt']['output'];
+  /** Request count in the selected window. */
+  requests: Scalars['BigInt']['output'];
+};
+
+/** Owner onboarding readiness checklist for running AI agents and metered model calls. */
+export type AgentOwnerReadiness = {
+  __typename?: 'AgentOwnerReadiness';
+  /** Provider-data consent status for each requested app id. */
+  appConsents: Array<AgentAppConsentStatus>;
+  /** True when the account email address is confirmed. */
+  emailConfirmed: Scalars['Boolean']['output'];
+  /** True when the signed-in account is a verified 18+ adult. */
+  isAdult: Scalars['Boolean']['output'];
+  /** True when current Player Terms have been accepted. */
+  playerTermsAccepted: Scalars['Boolean']['output'];
+  /** Combined UTC-day model spend across all of this owner’s AI agents in micro-USD. */
+  todayTotalAgentSpendMicrousd: Scalars['BigInt']['output'];
+  /** Current player wallet balance in micro-USD (1,000,000 = $1). */
+  walletBalanceMicrousd: Scalars['BigInt']['output'];
+  /** In-flight holds on the player wallet in micro-USD. */
+  walletHoldsMicrousd: Scalars['BigInt']['output'];
 };
 
 /** Standard opaque-cursor pagination metadata. */
@@ -660,6 +922,31 @@ export type AgentRateCardEntryType = {
   reasoningMicroUsdPerMillion: Scalars['BigInt']['output'];
   /** DRAFT, ACTIVE or RETIRED. Only ACTIVE, inside its effective window, prices a run; an uncarded model is left unbilled rather than charged at cost. */
   status: Scalars['String']['output'];
+};
+
+/** One recent model endpoint request made by an AI agent. */
+export type AgentRecentModelRequest = {
+  __typename?: 'AgentRecentModelRequest';
+  /** App id. */
+  appId: Scalars['BigInt']['output'];
+  /** Charge in micro-USD. */
+  chargeMicrousd: Scalars['BigInt']['output'];
+  /** Completion tokens. */
+  completionTokens: Scalars['BigInt']['output'];
+  /** When the request occurred. */
+  occurredAt: Scalars['DateTime']['output'];
+  /** Prompt tokens. */
+  promptTokens: Scalars['BigInt']['output'];
+  /** Reasoning tokens. */
+  reasoningTokens: Scalars['BigInt']['output'];
+  /** Requested model identifier. */
+  requestedModel: Scalars['String']['output'];
+  /** Resolved provider model identifier, if reported. */
+  resolvedModel: Maybe<Scalars['String']['output']>;
+  /** Settlement status (RESERVED, COMPLETED, FAILED). */
+  status: Scalars['String']['output'];
+  /** Unique usage UUID. */
+  usageId: Scalars['String']['output'];
 };
 
 /** Summary of one durable session run. */
@@ -952,6 +1239,41 @@ export type AgentToolResultEnvelope = {
   status: CrowdyStudioAgentToolResultStatus;
   /** Matching tool call UUID. */
   toolCallId: Scalars['String']['output'];
+};
+
+/** Owner-session per-agent model and platform cost breakdown plus active daily/monthly spend caps. */
+export type AgentUsageSummary = {
+  __typename?: 'AgentUsageSummary';
+  /** AI agent user id. */
+  agentUserId: Scalars['BigInt']['output'];
+  /** Optional app id filter applied, or null for all apps. */
+  appId: Maybe<Scalars['BigInt']['output']>;
+  /** Breakdown of model requests, tokens, and micro-USD charge by model ID. */
+  byModel: Array<AgentModelUsageBreakdown>;
+  /** Optional per-agent UTC-day spend cap in micro-USD (null = no per-agent daily cap). */
+  dailySpendCapMicrousd: Maybe<Scalars['BigInt']['output']>;
+  /** Agent’s current UTC-day settled + held model spend in micro-USD. */
+  dailySpendMicrousd: Scalars['BigInt']['output'];
+  /** Optional per-agent UTC-month spend cap in micro-USD (null = no per-agent monthly cap). */
+  monthlySpendCapMicrousd: Maybe<Scalars['BigInt']['output']>;
+  /** Agent’s current UTC-month settled + held model spend in micro-USD. */
+  monthlySpendMicrousd: Scalars['BigInt']['output'];
+  /** Platform compute/mod spend attributed to this agent in the window (micro-USD). */
+  platformComputeMicrousd: Scalars['BigInt']['output'];
+  /** Most recent model requests made by this agent. */
+  recentRequests: Array<AgentRecentModelRequest>;
+  /** Total model inference charge in micro-USD in the window. */
+  totalChargeMicrousd: Scalars['BigInt']['output'];
+  /** Total completion tokens in the window. */
+  totalCompletionTokens: Scalars['BigInt']['output'];
+  /** Total prompt tokens in the window. */
+  totalPromptTokens: Scalars['BigInt']['output'];
+  /** Total reasoning tokens in the window. */
+  totalReasoningTokens: Scalars['BigInt']['output'];
+  /** Total model requests in the window. */
+  totalRequests: Scalars['BigInt']['output'];
+  /** Time window in UTC days (1 = Today, 7, or 30). */
+  windowDays: Scalars['Int']['output'];
 };
 
 /** The interval a free allowance resets on and a dimension is priced over. Every dimension is billed on its period aggregate in micro-USD, not rounded up to a cent, within about a minute of the usage arriving; the development quota is MONTH. */
@@ -1850,6 +2172,19 @@ export type AuthorizeAppInput = {
   scopes?: InputMaybe<Array<Scalars['String']['input']>>;
 };
 
+/** Model catalog entry available for an AI agent’s defaultModel setting. */
+export type AvailableAgentModelOption = {
+  __typename?: 'AvailableAgentModelOption';
+  /** Input price in micro-USD per million tokens. */
+  inputMicrousdPerMillion: Scalars['BigInt']['output'];
+  /** Canonical model identifier. */
+  modelId: Scalars['String']['output'];
+  /** Output price in micro-USD per million tokens. */
+  outputMicrousdPerMillion: Scalars['BigInt']['output'];
+  /** True when this model accepts image inputs on this tier. */
+  supportsImages: Scalars['Boolean']['output'];
+};
+
 export type Avatar = {
   __typename?: 'Avatar';
   /** Avatar id and primary key (auto-increment). Serialized as a GraphQL ID (a numeric string). */
@@ -2647,6 +2982,33 @@ export enum ContactState {
   Accepted = 'ACCEPTED',
   Pending = 'PENDING'
 }
+
+/** Summary of an AI agent owned by another adult player that the signed-in user has been granted access to control. */
+export type ControlledAgentSummary = {
+  __typename?: 'ControlledAgentSummary';
+  /** AI agent user id. */
+  agentUserId: Scalars['BigInt']['output'];
+  /** Optional app scope of this controller grant (null = all apps). */
+  appId: Maybe<Scalars['BigInt']['output']>;
+  /** Owner-configured description/notes. */
+  description: Maybe<Scalars['String']['output']>;
+  /** Whether the agent is disabled. */
+  disabled: Scalars['Boolean']['output'];
+  /** AI agent’s optional disambiguation. */
+  disambiguation: Maybe<Scalars['String']['output']>;
+  /** AI agent’s public gamertag. */
+  gamertag: Maybe<Scalars['String']['output']>;
+  /** True when the agent sent a heartbeat within the last 60 seconds. */
+  online: Scalars['Boolean']['output'];
+  /** Owning human’s public gamertag. */
+  ownerGamertag: Maybe<Scalars['String']['output']>;
+  /** Owning adult human user id. */
+  ownerUserId: Scalars['BigInt']['output'];
+  /** Whether the agent is currently paused by its owner. */
+  paused: Scalars['Boolean']['output'];
+  /** Scopes granted to the calling user on this agent. */
+  scopes: Array<Scalars['String']['output']>;
+};
 
 /** Input for creating a new app access tier. */
 export type CreateAccessTierInput = {
@@ -4859,6 +5221,27 @@ export type ExecVersion = {
   version: Scalars['Int']['output'];
 };
 
+/** Live app that admits external person-owned AI agents, for Studio’s searchable credential App Picker. */
+export type ExternalAgentAppOption = {
+  __typename?: 'ExternalAgentAppOption';
+  /** Model IDs currently allowed for this app under the effective Crowdy Studio Agent policy. */
+  allowedModelIds: Array<Scalars['String']['output']>;
+  /** Numeric app id (BigInt serialized as a decimal string). */
+  appId: Scalars['BigInt']['output'];
+  /** True if the signed-in owner already holds active access to this app. */
+  hasAccess: Scalars['Boolean']['output'];
+  /** Human-readable application name. */
+  name: Scalars['String']['output'];
+  /** Owning organization display name. */
+  orgName: Scalars['String']['output'];
+  /** True if the signed-in owner has accepted model provider consent for this app. */
+  providerConsented: Scalars['Boolean']['output'];
+  /** Application slug within its organization. */
+  slug: Scalars['String']['output'];
+  /** Visibility (PUBLIC, UNLISTED, PRIVATE). */
+  visibility: Scalars['String']['output'];
+};
+
 /** A report about another player of the app. */
 export type FileSafetyReportInput = {
   /** The app. */
@@ -5171,6 +5554,22 @@ export type GmTierFeature = {
   featureKey: Scalars['String']['output'];
   /** The access tier the feature is granted to. */
   tierId: Scalars['BigInt']['output'];
+};
+
+/** Grant or update an ALLOWLIST controller entry for an AI agent by controllerUserId or exact gamertag. */
+export type GrantAgentControllerInput = {
+  /** Target AI agent user id. */
+  agentUserId: Scalars['BigInt']['input'];
+  /** Optional app id scoping this grant; omit for all apps. */
+  appId?: InputMaybe<Scalars['BigInt']['input']>;
+  /** Target adult human controller user id (provide either controllerUserId or gamertag). */
+  controllerUserId?: InputMaybe<Scalars['BigInt']['input']>;
+  /** Optional disambiguation when resolving by gamertag. */
+  disambiguation?: InputMaybe<Scalars['String']['input']>;
+  /** Case-insensitive gamertag lookup (used when controllerUserId is omitted). */
+  gamertag?: InputMaybe<Scalars['String']['input']>;
+  /** Non-empty list of scopes to grant (subset of read:status, command:stop, command:movement, command:instruct). */
+  scopes: Array<Scalars['String']['input']>;
 };
 
 /** Input for granting a user access to an app, optionally on a specific tier. */
@@ -5981,6 +6380,8 @@ export type Mutation = {
   acceptContact: PlayerContact;
   /** SESSION ONLY, an admin of the organization (its own admin grant: a super admin's or an operator's access does not stand in). Accept the Org-Managed Players Addendum on the organization's behalf, the version orgManagedPlayerSettings names as termsVersion (read it at termsUrl). Until the organization has accepted the current version, its managed players are neither created nor signed in (ORG_LEGAL_ACCEPTANCE_REQUIRED). A version that is not the current one is refused with CONFLICT; accepting the current one again changes nothing. Studio asks for it on the organization's Players tab. */
   acceptManagedPlayerTerms: OrgManagedPlayerSettings;
+  /** AGENT APP TOKEN ONLY. Report execution progress or terminal outcome (RUNNING, COMPLETED, FAILED, CANCELLED) and summary for a remote command. */
+  ackAgentCommand: AgentCommandRecord;
   /** Application liveness heartbeat for the authenticated user's existing actor rows in an app. Refreshes actors.updated_at so the user stays host-eligible, then returns the freshly-elected host so a client can fold its poll and heartbeat into one round-trip. This is not proof of a live Buddy session and does not refresh the separate Buddy presence lease used by security-sensitive artifact/compute occupancy gates. */
   actorHeartbeat: Maybe<GameHost>;
   /** Add a user to a channel, or approve their pending join request (upsert to active). Requires the 'manage_members' channel permission (app admins bypass). Auto-assigns the default role if configured and notifies Buddy with the member's effective send permission. */
@@ -6227,6 +6628,8 @@ export type Mutation = {
   gameModelGrantTierFeature: GmTierFeature;
   /** Revoke a feature key from an access tier. Requires app-admin ('manage_apps'). Returns true if a grant was removed. */
   gameModelRevokeTierFeature: Scalars['Boolean']['output'];
+  /** Grant or update an ALLOWLIST controller entry for an active player account on an AI agent. Deliberately does not inspect target age at grant time (zero age-oracle); minor safety (18+) is enforced authoritatively whenever a controller authenticates to view status or send commands. Session-only, owner-only. */
+  grantAgentController: AgentControllerGrant;
   /** Grant (or re-activate) a user's access to an app, optionally on a specific tier. Requires the 'manage_access_tiers' permission on the app (input.appId); super admins bypass. ENTITLEMENT CHANGE: upserts an active app_user_access row and notifies the Application API, so the target user immediately gains that tier's runtime permissions in Buddy. Idempotent per (app,user): re-granting updates the tier and sets status back to active. */
   grantAppAccess: AppUserAccess;
   /** Grant one or more runtime permission keys directly to a single user on a grid (writes the `grid_user_direct_grants` input table), then recompute that user's materialized effective ACL on the grid. The target user must already have active app access (otherwise this fails). Requires app-admin ('manage_apps'). Returns the user's full effective permission-key set on the grid. To grant by group/role instead of per-user, use `assignGroupToGrid`. */
@@ -6269,6 +6672,8 @@ export type Mutation = {
   mintManagedPlayerToken: AppTokenResponse;
   /** ORG TOKEN ONLY. Open a fleet session for one of your organization's game servers: one realtime session the server holds for itself, in which it carries the players who are on it. Call from the server with `Authorization: Bearer cko_...` (scope fleet:session) when the server starts; a request with an Origin header is refused. The answer is the session's token (its signing key; keep it on the server), its gameTokenId, when it expires (24 hours; keep it with refreshFleetSession), how many players it may carry at once (maxPlayers) and the realtime server to connect to. A player still signs in once, when they join the game (mintManagedPlayerToken); the server then carries that player with the player's own token, and a player who moves to another of your servers is carried by that server with no call to this API. The app must be one of your organization's apps (and in the token's app list, if it has one). Refused FORBIDDEN until a Crowded Kingdoms operator has switched fleet sessions on for the organization (orgManagedPlayerSettings.fleetSessionsEnabled), ORG_LEGAL_ACCEPTANCE_REQUIRED until an admin has accepted the current Org-Managed Players Addendum, and FLEET_SESSION_LIMIT when the organization holds as many sessions as it may (maxFleetSessions). Open one session for each game server. */
   openFleetSession: FleetSession;
+  /** AGENT APP TOKEN ONLY. Poll pending queued/acked remote commands for the authenticated AI agent in its app token’s app, transitioning newly delivered queued commands to acked. */
+  pollAgentCommands: Array<AgentCommandRecord>;
   /** Create managed players ahead of their first sign-in, up to 500 a call in one write (creating a player is a cluster-wide commit, so a large import goes in batches). A player that exists is left as it is. Refused with ORG_LEGAL_ACCEPTANCE_REQUIRED until the organization has accepted the current Org-Managed Players Addendum. An org token with players:manage, or an org admin with manage_players. */
   provisionManagedPlayers: ProvisionManagedPlayersResult;
   /** Publishes an app to the shared Application API environment. Free under the org's app-slot quota (result.free = true); beyond the quota, publish still succeeds and metered usage is charged to the org wallet. Requires the 'manage_apps' permission on the app's org. Blocked when SHARED_GAME_API_URL is not configured. */
@@ -6309,6 +6714,8 @@ export type Mutation = {
   removeSharedPaymentMethod: Scalars['Boolean']['output'];
   /** Remove a member from a team. Requires the 'manage_members' team permission, except that any member may remove themselves. DESTRUCTIVE: drops the membership and its roles. Returns true if a membership was removed. */
   removeTeamMember: Scalars['Boolean']['output'];
+  /** AGENT APP TOKEN ONLY. Publish a lightweight telemetry heartbeat (mode, active task/skill, position, vitals, inventory, saved waypoints) for Studio live status cards. */
+  reportAgentHeartbeat: AgentLiveStatus;
   /** Operator only. Applies a stored Tebex event again and answers its outcome: for one that failed, or one that was ignored before its package was mapped. Applying an event that was already applied changes nothing. NOT_FOUND for an id that was never stored. */
   reprocessTebexEvent: Scalars['String']['output'];
   /** OPERATOR: erase the player-side content of a deleted account, as a deletion does: one deleted before account erasure existed (2026-10-23), or one whose erasure stopped after its retries (its attempts start again). Refused for an account that is not deleted. A legal hold defers it. */
@@ -6335,6 +6742,8 @@ export type Mutation = {
   resyncTierGridPermissions: Scalars['Boolean']['output'];
   /** OPERATOR ONLY. Retires an organization: sets organizations.status to 'retired', stamps deleted_at, archives its apps, and writes a tombstone to org_retirements. RETIREMENT IS A STATE, NOT A DELETION — no wallet_transactions, org_billing_waivers, app_shared_usage_charges or other ledger row is altered or removed, so an auditor can still reconstruct exactly what this organization spent, with the same joins as before, indefinitely. There is no purge and no retention window, by decision rather than by omission: org ledger rows are retained forever (operator decision, 2026-08-21), so retirement is only ever a state. A retired organization's remaining wallet balance is FROZEN indefinitely by the same decision — held, not refunded and not forfeited — and the amount is recorded on the tombstone. AFTER RETIREMENT the org's API tokens stop authenticating, its members lose every org permission (super admins excepted, so this is reversible), and it is excluded from the caller's organization list — but it is still readable by id and slug, because a retired org that answers like a missing one is worse than one that says what it is. Refuses unless expectedSlug matches the org named by orgId, and refuses an organization holding money unless acknowledgeFrozenBalance is passed. Reverse it with reinstateOrganization. */
   retireOrganization: OrgRetirementType;
+  /** Revoke a delegated controller entry from an AI agent. Session-only, owner-only. */
+  revokeAgentController: Scalars['Boolean']['output'];
   /** Revoke an AI agent `cka_` credential. When endSessions is true (default), every live session and app token minted by this credential is immediately ended on GraphQL, realtime servers and ck-exec. Session-only. */
   revokeAgentCredential: Scalars['Boolean']['output'];
   /** Revoke a user's access to an app by setting their app_user_access status to 'revoked' and recording an audit entry in app_moderation_actions. Their gameplay tokens for the app are deleted and their realtime sessions ended at once, and a new token is refused with ACCESS_REVOKED. A user with no access record for the app is NOT_FOUND. Refuses self-revocation (BAD_USER_INPUT) and refuses modifying access for an organization admin unless the caller is a platform super admin (FORBIDDEN). Requires 'moderate_players' or 'manage_access_tiers' on the app; super admins bypass. The row is retained for audit (not deleted); REVERSIBLE via unrevokeAppAccess or grantAppAccess. For a ban that lifts by itself use suspendAppAccess. */
@@ -6365,6 +6774,8 @@ export type Mutation = {
   runSharedUsageBillingTick: Scalars['Boolean']['output'];
   /** Send an actor (player/NPC) state update for spatial replication to nearby chunks. Requires a bearer game token; opens a UDP proxy session automatically if none exists. Returns Boolean! that is true only when the datagram was ACCEPTED FOR SENDING to the game server — it does NOT confirm the world applied the update. There is NO separate per-request success response: the game server fans the update out to every client in the target chunk INCLUDING the sender, so you observe your own applied update as an ActorUpdateNotification carrying the same sequenceNumber (ActorUpdateResponse is legacy and is never emitted). Failures arrive ASYNCHRONOUSLY as a GenericErrorResponse; both are correlated by the request sequenceNumber (correlation only — not an idempotency key; the server does not dedupe replays). Subscribe to udpNotifications before sending so the self-notification/error is not missed. */
   sendActorUpdate: Scalars['Boolean']['output'];
+  /** Queue a structured remote control command (stop, pause, resume, stay, come, follow, navigate_waypoint, instruct, or owner-only end_sessions) for an AI agent. Enforces per-agent ACL scopes; pause/resume immediately toggles /v1/model/* pause enforcement. Session-only. */
+  sendAgentCommand: AgentCommandRecord;
   /** Send a spatial voice/audio packet, fanned out to nearby actors as a ClientAudioNotification. Requires a bearer game token; voice may additionally be gated by a runtime/grid permission for the region — if the caller lacks it the game server responds asynchronously with a GenericErrorResponse (errorCode UNAUTHORIZED). Opens a UDP proxy session automatically if none exists. Returns Boolean! that is true only when the datagram was ACCEPTED FOR SENDING — NOT that it was delivered; the sender receives no echo, only errors (GenericErrorResponse, correlated by sequenceNumber) on udpNotifications. sequenceNumber is correlation only, not an idempotency key. */
   sendAudioPacket: Scalars['Boolean']['output'];
   /** Send audio to a channel: delivered to every active member of the channel, wherever they are (party or guild voice), as a ChannelAudioNotification on udpNotifications. The payload is opaque (at most 1024 bytes): your app or an SDK voice helper defines the format and codec. Requires an app token (a session token is refused with FORBIDDEN, as on connectUdpProxy), the channel send_voice permission and the player’s use_voice_chat; without either the server refuses it with UNAUTHORIZED (asynchronously, on udpNotifications). Opens a UDP proxy session automatically if none exists. The sender receives no echo. Every member’s downlink is billed as egress, so keep voice channels small. Returns Boolean! that is true only when the datagram was ACCEPTED FOR SENDING, not delivered; correlate failures by sequenceNumber (correlation only, not an idempotency key). */
@@ -6385,6 +6796,10 @@ export type Mutation = {
   sendVideoPacket: Scalars['Boolean']['output'];
   /** Send a single voxel (block) update for spatial replication to nearby chunks. Requires a bearer game token; opens a UDP proxy session automatically if none exists. Returns Boolean! that is true only when the datagram was ACCEPTED FOR SENDING to the game server — NOT confirmation that the world applied the change. There is NO separate per-request success response: the change fans out to nearby clients (the sender included) as a VoxelUpdateNotification carrying the same sequenceNumber (VoxelUpdateResponse is legacy and is never emitted). Failures arrive ASYNCHRONOUSLY as a GenericErrorResponse; both are correlated by the request sequenceNumber (correlation only — not an idempotency key; the server does not dedupe replays). Throws FORBIDDEN synchronously, before anything is sent, without the voxel edit permission updateVoxel checks for the chunk (app access, the tier's update_voxel_data, and update_voxel_data on the most specific grid covering the chunk), and for a chunk only the app's world grid covers while the app's wilderness is closed (App.wildernessWritesOpen false). */
   sendVoxelUpdate: Scalars['Boolean']['output'];
+  /** Set an AI agent’s controller access mode (OWNER_ONLY default, ALLOWLIST, FRIENDS, GROUP, or PUBLIC_OPT_IN) and mode-level scopes. Session-only, owner-only. */
+  setAgentAccessMode: AgentAccount;
+  /** Set or clear optional per-agent UTC-day and UTC-month model spend caps in micro-USD (1,000,000 = $1). Enforced server-side on /v1/model/* with AGENT_SPEND_CAP_REACHED while preserving allowAutoRecharge=false. Session-only, owner-only. */
+  setAgentSpendCap: AgentAccount;
   /** Operator only. Moves the start of the organization allowance pool or its size on this tier, and records each change in billing_rate_changes (scope SHARED, metric allowance_pool). A month already settled keeps the allowance it was settled with. */
   setAllowancePool: AllowancePoolSettings;
   /** Operator only. Switch the limit on calls that are not metered on or off for the tier, or change the number an organization's servers, its people and a person have when the organization has none of its own. The instance that answers acts on it at once and every other within 30 seconds, with no deploy. Give enabled, callsPerMinute or both, with a reason. */
@@ -6449,6 +6864,8 @@ export type Mutation = {
   setLegalHold: LegalHold;
   /** Set the caller’s voice and video choices in the app; fields left out keep their choice. The effective scopes are the choices capped by policy, so a player can only lower what it sends and receives; the change reaches its live sessions within a second. Game plane: send the app-scoped token for this app to the app’s datacenter. */
   setMyCommSettings: CommSettings;
+  /** Record or revoke model provider-data consent (under ZDR / no-collection routing) for one live app from an adult human identity session. Refused for AI agents and minors. Session-only. */
+  setMyModelProviderConsent: AgentAppConsentStatus;
   /** Super-admin only. Flip users.is_operator to grant or revoke control-plane / operator access. */
   setOperator: User;
   /** Operator only. Give an organization its own number of calls a minute that are not metered, in place of the tier's, or remove it with clear: true: its servers have that many between them and its people have that many between them. The instance that answers acts on it at once and every other within 30 seconds. The servers of an organization with its own number are bounded by it alone: they are no longer counted against its owner as well. */
@@ -6567,7 +6984,7 @@ export type Mutation = {
   updateGamertag: User;
   /** Rename a managed player, or disable or enable it. Disabling ends every session it has now (realtime and ck-exec included) and refuses its sign-ins; enabling lifts only a disable the org set. An org token with players:manage, or an org admin with manage_players. */
   updateManagedPlayer: ManagedPlayer;
-  /** Rename, disable or enable a person-owned AI agent. Disabling immediately ends every live session (realtime and ck-exec) and pauses mods; enabling lifts only an owner-set disable. Session-only. */
+  /** Update a person-owned AI agent’s display name, description, defaultModel, paused state (immediately halting /v1/model/* with AGENT_PAUSED), or disabled state. Disabling immediately ends every live session (realtime and ck-exec) and pauses mods; enabling lifts only an owner-set disable. Session-only. */
   updateMyAgent: AgentAccount;
   /** Replaces the full set of roles assigned to an org member. Requires the 'manage_members' permission on the org (super admins bypass). Pass the complete desired role list; roles not included are removed. */
   updateOrgMemberRoles: OrgMember;
@@ -6605,6 +7022,11 @@ export type MutationAcceptContactArgs = {
 export type MutationAcceptManagedPlayerTermsArgs = {
   orgId: Scalars['BigInt']['input'];
   version: Scalars['String']['input'];
+};
+
+
+export type MutationAckAgentCommandArgs = {
+  input: AckAgentCommandInput;
 };
 
 
@@ -7280,6 +7702,11 @@ export type MutationGameModelRevokeTierFeatureArgs = {
 };
 
 
+export type MutationGrantAgentControllerArgs = {
+  input: GrantAgentControllerInput;
+};
+
+
 export type MutationGrantAppAccessArgs = {
   input: GrantAppAccessInput;
 };
@@ -7376,6 +7803,11 @@ export type MutationMintManagedPlayerTokenArgs = {
 
 export type MutationOpenFleetSessionArgs = {
   input: OpenFleetSessionInput;
+};
+
+
+export type MutationPollAgentCommandsArgs = {
+  limit?: InputMaybe<Scalars['Int']['input']>;
 };
 
 
@@ -7499,6 +7931,11 @@ export type MutationRemoveTeamMemberArgs = {
 };
 
 
+export type MutationReportAgentHeartbeatArgs = {
+  input: ReportAgentHeartbeatInput;
+};
+
+
 export type MutationReprocessTebexEventArgs = {
   eventId: Scalars['String']['input'];
 };
@@ -7566,6 +8003,11 @@ export type MutationResyncTierGridPermissionsArgs = {
 
 export type MutationRetireOrganizationArgs = {
   input: RetireOrganizationInput;
+};
+
+
+export type MutationRevokeAgentControllerArgs = {
+  input: RevokeAgentControllerInput;
 };
 
 
@@ -7650,6 +8092,11 @@ export type MutationSendActorUpdateArgs = {
 };
 
 
+export type MutationSendAgentCommandArgs = {
+  input: SendAgentCommandInput;
+};
+
+
 export type MutationSendAudioPacketArgs = {
   input: ClientAudioPacketInput;
 };
@@ -7698,6 +8145,16 @@ export type MutationSendVideoPacketArgs = {
 
 export type MutationSendVoxelUpdateArgs = {
   input: VoxelUpdateRequestInput;
+};
+
+
+export type MutationSetAgentAccessModeArgs = {
+  input: SetAgentAccessModeInput;
+};
+
+
+export type MutationSetAgentSpendCapArgs = {
+  input: SetAgentSpendCapInput;
 };
 
 
@@ -7882,6 +8339,11 @@ export type MutationSetLegalHoldArgs = {
 export type MutationSetMyCommSettingsArgs = {
   appId: Scalars['BigInt']['input'];
   input: SetCommSettingsInput;
+};
+
+
+export type MutationSetMyModelProviderConsentArgs = {
+  input: SetMyModelProviderConsentInput;
 };
 
 
@@ -9671,8 +10133,16 @@ export type Query = {
   actors: Array<Actor>;
   /** Relay-style cursor-paginated version of `actors`: lists actors owned by the authenticated user, optionally narrowed by `filter` (appId, avatarId, uuid, chunk). Page forward with `first` (default 50, max 200) and `after` (an opaque cursor from a previous page’s `pageInfo.endCursor`); `totalCount` is the full number of matching actors. Requires a valid game token; only the caller’s own actors are returned (full state included). Under an app token the list is confined to that token’s app. */
   actorsConnection: ActorsConnection;
+  /** Chronological activity audit timeline for one AI agent (sign-ins with app/territory/credential label, credential mint/revoke, ACL updates, pause/resume, and spend-cap changes). Session-only, owner-only. */
+  agentAuditEvents: Array<AgentAuditEvent>;
+  /** List recent remote control commands and execution outcomes for an AI agent. Callable by the owner or a delegated adult controller holding read:status. Session-only. */
+  agentCommands: Array<AgentCommandRecord>;
+  /** List explicit ALLOWLIST controller entries configured by the owner for one AI agent. Session-only, owner-only. */
+  agentControllers: Array<AgentControllerGrant>;
   /** List revocable `cka_` sign-in credentials for an AI agent (newest first, secrets omitted). Callable by the human owner of a person-owned agent or an org admin with manage_tokens and manage_players for an org-owned agent. Session-only. */
   agentCredentials: Array<AgentCredential>;
+  /** Read the latest live heartbeat status and saved waypoints for an AI agent (online=true when heartbeat is <= 60s old). Callable by owner or controller with read:status. Session-only. */
+  agentLiveStatus: Array<AgentLiveStatus>;
   /** OPERATOR ONLY. The Crowdy Studio agent price list: every model card with its four per-million token prices and its lifecycle status. Separate from billingRateCard because agent pricing is per model rather than per metered dimension. Read-only. */
   agentRateCards: Array<AgentRateCardEntryType>;
   /** RETIRED 2026-10-29: Crowded Kingdoms no longer hosts games and every tier runs with hosting off, so this answers []. Host your build on your own origin. OPERATOR: every hosted game on the tier, whatever its status or listing. */
@@ -9754,6 +10224,8 @@ export type Query = {
   appsConnection: AppsConnection;
   /** All apps belonging to an organization, identified by the org's slug, regardless of visibility or status (includes drafts and archived). Requires authentication and an active membership of that organization (super admins pass). Ordered newest-first. Returns an empty list for an unknown slug. A known organization the caller is not a member of is FORBIDDEN. */
   appsForOrg: Array<App>;
+  /** List active billable models allowed by platform policy (or narrowed to one app’s policy) so owners can choose an AI agent’s defaultModel in Studio. Session-only. */
+  availableAgentModels: Array<AvailableAgentModelOption>;
   /** The federated sign-in providers currently enabled (e.g. ['google']). Use one with socialLoginStart. */
   availableLoginProviders: Array<Scalars['String']['output']>;
   /** Fetches a single avatar by id. Requires a valid game token. Owner-aware: the owner receives full state; non-owners receive a public copy with `privateState` stripped (null). Throws NotFound if the id does not exist. State blobs are base64-encoded binary. */
@@ -9892,6 +10364,8 @@ export type Query = {
   execVersions: Array<ExecVersion>;
   /** OPERATOR: everything the platform holds about one player in one app, with its recorded inputs (while the safety log keeps them; reading them is audited) and the app's hubs' export from its ck-exec manager. Send the identity session to the app's datacenter. NOT_FOUND for an unknown user. */
   exportPlayerData: PlayerDataExport;
+  /** Searchable list of live apps that admit external person-owned AI agents (allowExternalAgents=true) visible to the signed-in owner, for Studio’s credential App Picker. Session-only. */
+  externalAgentApps: Array<ExternalAgentAppOption>;
   /** The organization's open fleet sessions: each with its id, its app, the org token that opened it, when it was opened and last refreshed, and when it expires. Oldest first within an app. For a game server fleet that wants to see, and end, the sessions its stopped servers left: a server that is killed does not close its session, which then counts toward maxFleetSessions until it expires. A session whose refreshedAt is older than your servers' refresh interval belongs to a server that has gone; end it with closeFleetSession. An org token with fleet:session (its own organization; its app list, if it has one, limits what it sees), or an admin of the organization with manage_players, or a Crowded Kingdoms operator. No answer carries a session's token. */
   fleetSessions: Array<FleetSessionInfo>;
   /** Reports whether a free-play window is active now, a human-readable schedule description, and the ISO-8601 start of the next window. PUBLIC: no authentication required. Takes no arguments; computed from server config and the current clock. */
@@ -9962,6 +10436,10 @@ export type Query = {
   meteredRateCard: Array<PublicRateCardEntryType>;
   /** Look up one AI agent owned by the signed-in human account by user id, or null if not found. Session-only. */
   myAgent: Maybe<AgentAccount>;
+  /** Owner onboarding readiness checklist for AI agents: 18+ status, confirmed email, accepted Player Terms, player wallet balance, today’s aggregate agent spend, and per-app provider consent status. Session-only. */
+  myAgentReadiness: AgentOwnerReadiness;
+  /** Owner-session per-agent cost tracking: model inference spend, request/token breakdown by model, platform compute charges, active daily/monthly caps, and recent model requests. Session-only, owner-only. */
+  myAgentUsage: AgentUsageSummary;
   /** List all active AI agents owned by the signed-in human account. Session-only. */
   myAgents: Array<AgentAccount>;
   /** The authenticated caller's own access record for a given app, or null if they have none. Requires authentication. Use this to check whether the current user is entitled to the app and on which tier; inspect status to distinguish active vs revoked. */
@@ -9984,6 +10462,10 @@ export type Query = {
   myCommSettings: CommSettings;
   /** The caller’s accepted contacts in the app, most recent first (at most 1,000). Contacts are mutual, per app, and what a CONTACTS scope admits. Game plane: send the app-scoped token for this app to the app’s datacenter. */
   myContacts: Array<PlayerContact>;
+  /** List AI agents owned by other players that the signed-in verified adult user has been explicitly granted access to control. Session-only. */
+  myControlledAgents: Array<ControlledAgentSummary>;
+  /** AGENT APP TOKEN ONLY. Returns the candidate controller ACL policy (owner, pause state, accessMode, and age-unfiltered candidate controllers and scopes) for the authenticated AI agent in its app token’s app. Entries are NOT age-verified (preventing age oracles); authoritative 18+ minor safety is enforced on sendAgentCommand and must be enforced by any authoritative game server handling in-world commands. */
+  myControllerPolicy: AgentControllerPolicy;
   /**
    * Lifetime donation totals for the authenticated user, summed across every app. Requires a valid game token.
    * @deprecated Legacy donation/property-token data; these products are no longer purchasable. Retained for historical records.
@@ -10208,8 +10690,33 @@ export type QueryActorsConnectionArgs = {
 };
 
 
+export type QueryAgentAuditEventsArgs = {
+  agentUserId: Scalars['BigInt']['input'];
+  limit?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
+export type QueryAgentCommandsArgs = {
+  agentUserId: Scalars['BigInt']['input'];
+  appId?: InputMaybe<Scalars['BigInt']['input']>;
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  status?: InputMaybe<AgentCommandStatus>;
+};
+
+
+export type QueryAgentControllersArgs = {
+  agentUserId: Scalars['BigInt']['input'];
+};
+
+
 export type QueryAgentCredentialsArgs = {
   agentUserId: Scalars['BigInt']['input'];
+};
+
+
+export type QueryAgentLiveStatusArgs = {
+  agentUserId: Scalars['BigInt']['input'];
+  appId?: InputMaybe<Scalars['BigInt']['input']>;
 };
 
 
@@ -10413,6 +10920,11 @@ export type QueryAppsConnectionArgs = {
 
 export type QueryAppsForOrgArgs = {
   orgSlug: Scalars['String']['input'];
+};
+
+
+export type QueryAvailableAgentModelsArgs = {
+  appId?: InputMaybe<Scalars['BigInt']['input']>;
 };
 
 
@@ -10755,6 +11267,12 @@ export type QueryExportPlayerDataArgs = {
 };
 
 
+export type QueryExternalAgentAppsArgs = {
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  query?: InputMaybe<Scalars['String']['input']>;
+};
+
+
 export type QueryFleetSessionsArgs = {
   appId?: InputMaybe<Scalars['BigInt']['input']>;
   orgId: Scalars['BigInt']['input'];
@@ -10925,6 +11443,19 @@ export type QueryMyAgentArgs = {
 };
 
 
+export type QueryMyAgentReadinessArgs = {
+  appIds?: InputMaybe<Array<Scalars['BigInt']['input']>>;
+};
+
+
+export type QueryMyAgentUsageArgs = {
+  agentUserId: Scalars['BigInt']['input'];
+  appId?: InputMaybe<Scalars['BigInt']['input']>;
+  recentLimit?: InputMaybe<Scalars['Int']['input']>;
+  windowDays?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
 export type QueryMyAppAccessArgs = {
   appId: Scalars['BigInt']['input'];
 };
@@ -10959,6 +11490,11 @@ export type QueryMyCommSettingsArgs = {
 
 export type QueryMyContactsArgs = {
   appId: Scalars['BigInt']['input'];
+};
+
+
+export type QueryMyControllerPolicyArgs = {
+  appId?: InputMaybe<Scalars['BigInt']['input']>;
 };
 
 
@@ -11496,6 +12032,28 @@ export type ReleaseClaimedGridResult = {
   released: Scalars['Boolean']['output'];
 };
 
+/** Publish a live telemetry heartbeat from an authenticated AI agent runner. */
+export type ReportAgentHeartbeatInput = {
+  /** Active skill identifier (at most 64 chars). */
+  activeSkill?: InputMaybe<Scalars['String']['input']>;
+  /** Current high-level task (at most 256 chars). */
+  activeTask?: InputMaybe<Scalars['String']['input']>;
+  /** Current runtime activity mode. */
+  mode: AgentHeartbeatMode;
+  /** JSON object string for position ({ x, y, z, dimension }). */
+  positionJson?: InputMaybe<Scalars['String']['input']>;
+  /** Short progress text (at most 256 chars). */
+  progress?: InputMaybe<Scalars['String']['input']>;
+  /** Runner software version (at most 64 chars). */
+  runnerVersion?: InputMaybe<Scalars['String']['input']>;
+  /** JSON string of top inventory items (at most 8192 bytes). */
+  topInventoryJson?: InputMaybe<Scalars['String']['input']>;
+  /** JSON object string for vitals ({ health, food }). */
+  vitalsJson?: InputMaybe<Scalars['String']['input']>;
+  /** JSON string of saved waypoints (at most 16384 bytes). */
+  waypointsJson?: InputMaybe<Scalars['String']['input']>;
+};
+
 /** Request an emailed magic-link to sign in (passwordless). */
 export type RequestLoginLinkInput = {
   /** Email address to send the one-time sign-in link to. */
@@ -11518,6 +12076,19 @@ export type ResetPasswordInput = {
   token: Scalars['String']['input'];
 };
 
+/** One age-unfiltered candidate controller entry resolved into an agent’s live controller policy. Consumers must NOT treat inclusion here as proof of 18+ status; authoritative minor safety is enforced by sendAgentCommand and authoritative game servers. */
+export type ResolvedAgentController = {
+  __typename?: 'ResolvedAgentController';
+  /** Authorized user’s optional disambiguation. */
+  disambiguation: Maybe<Scalars['String']['output']>;
+  /** Authorized user’s public gamertag. */
+  gamertag: Maybe<Scalars['String']['output']>;
+  /** Effective control scopes held by this user in the target app. */
+  scopes: Array<Scalars['String']['output']>;
+  /** Candidate direct-human controller user id (not age-verified here). */
+  userId: Scalars['BigInt']['output'];
+};
+
 /** Which organization to retire, proof that you mean that one, and why. */
 export type RetireOrganizationInput = {
   /** Required when the organization holds a non-zero wallet balance. Retirement FREEZES that balance indefinitely: the money is held, deliberately, and is neither refunded nor forfeited. That is settled policy (operator decision, 2026-08-21), not a placeholder for one. The amount is recorded on the tombstone so every organization it applies to stays enumerable if the policy is ever revisited. Refusing by default rather than omitting the case is deliberate — an unreachable dangerous path guarantees the danger and removes the fix. */
@@ -11530,6 +12101,16 @@ export type RetireOrganizationInput = {
   orgId: Scalars['BigInt']['input'];
   /** Why this organization is being retired. Required and stored on the tombstone. */
   reason: Scalars['String']['input'];
+};
+
+/** Revoke a delegated controller entry from an AI agent. */
+export type RevokeAgentControllerInput = {
+  /** Target AI agent user id. */
+  agentUserId: Scalars['BigInt']['input'];
+  /** Optional app id scope to revoke; omit to remove the global (all-apps) grant. */
+  appId?: InputMaybe<Scalars['BigInt']['input']>;
+  /** Controller user id to revoke. */
+  controllerUserId: Scalars['BigInt']['input'];
 };
 
 /** Revoke a user's direct grants on a grid (deletes from the grid_user_direct_grants input table). */
@@ -11957,6 +12538,22 @@ export enum SeatState {
   Revoked = 'REVOKED'
 }
 
+/** Send a remote command to an AI agent from Studio or an authorized game session. */
+export type SendAgentCommandInput = {
+  /** Target AI agent user id. */
+  agentUserId: Scalars['BigInt']['input'];
+  /** Optional app id scoping delivery to one app. */
+  appId?: InputMaybe<Scalars['BigInt']['input']>;
+  /** Structured command kind. */
+  kind: AgentCommandKind;
+  /** Optional JSON object string carrying command arguments (at most 8192 bytes, e.g. {"instruction":"..."} or {"waypoint":"base"}). */
+  payloadJson?: InputMaybe<Scalars['String']['input']>;
+  /** Execution priority (defaults to PREEMPT). */
+  priority?: InputMaybe<AgentCommandPriority>;
+  /** Optional source label ("studio" default, or "game"). */
+  source?: InputMaybe<Scalars['String']['input']>;
+};
+
 /** Result of an operator test send. */
 export type SendTestEmailResult = {
   __typename?: 'SendTestEmailResult';
@@ -12093,6 +12690,34 @@ export type ServiceQuota = {
   tierId: Maybe<Scalars['BigInt']['output']>;
   /** When the rule was last updated (ISO-8601 UTC timestamp). */
   updatedAt: Scalars['DateTime']['output'];
+};
+
+/** Configure an AI agent’s controller access mode and mode-level scopes. */
+export type SetAgentAccessModeInput = {
+  /** Optional app id required when accessMode is GROUP (and optional for FRIENDS). */
+  accessAppId?: InputMaybe<Scalars['BigInt']['input']>;
+  /** Target CK group id (team/channel) when accessMode is GROUP. */
+  accessGroupId?: InputMaybe<Scalars['BigInt']['input']>;
+  /** Desired controller access mode (default OWNER_ONLY). */
+  accessMode: AgentAccessMode;
+  /** Target AI agent user id. */
+  agentUserId: Scalars['BigInt']['input'];
+  /** Scopes granted to adult friends when accessMode is FRIENDS (subset of read:status, command:stop, command:movement, command:instruct). */
+  friendsScopes?: InputMaybe<Array<Scalars['String']['input']>>;
+  /** Scopes granted to adult group members when accessMode is GROUP. */
+  groupScopes?: InputMaybe<Array<Scalars['String']['input']>>;
+  /** Scopes granted to any verified 18+ human player when accessMode is PUBLIC_OPT_IN. */
+  publicScopes?: InputMaybe<Array<Scalars['String']['input']>>;
+};
+
+/** Set or clear optional per-agent UTC-day and UTC-month model spend caps in micro-USD (1,000,000 = $1). */
+export type SetAgentSpendCapInput = {
+  /** Target AI agent user id. */
+  agentUserId: Scalars['BigInt']['input'];
+  /** Daily spend ceiling in micro-USD (>= 0), or null to clear the per-agent daily cap. */
+  dailyLimitMicrousd?: InputMaybe<Scalars['BigInt']['input']>;
+  /** Monthly spend ceiling in micro-USD (>= 0), or null to clear the per-agent monthly cap. */
+  monthlyLimitMicrousd?: InputMaybe<Scalars['BigInt']['input']>;
 };
 
 /** A change to the organization allowance pool. */
@@ -12407,6 +13032,14 @@ export type SetMemberRolesInput = {
   roleIds: Array<Scalars['BigInt']['input']>;
   /** The member (user) whose roles to set. */
   userId: Scalars['BigInt']['input'];
+};
+
+/** Record or revoke model provider-data consent for one app from an adult human identity session. */
+export type SetMyModelProviderConsentInput = {
+  /** Target app id (BigInt as decimal string). */
+  appId: Scalars['BigInt']['input'];
+  /** True to accept provider-data routing under ZDR; false to revoke. */
+  consented: Scalars['Boolean']['input'];
 };
 
 /** An organization's own number of calls a minute that are not metered, or its return to the tier's. */
@@ -13351,12 +13984,18 @@ export type UpdateManagedPlayerInput = {
 
 /** Update a person-owned AI agent’s display name or disable/enable state. */
 export type UpdateMyAgentInput = {
+  /** Optional preferred model identifier from the allowed catalog (at most 160 characters; empty string clears). */
+  defaultModel?: InputMaybe<Scalars['String']['input']>;
+  /** Optional player-facing description or notes (at most 500 characters; empty string clears). */
+  description?: InputMaybe<Scalars['String']['input']>;
   /** True disables the agent and immediately ends all live sessions; false lifts an owner-set disable (a platform block stays an operator’s to lift). */
   disabled?: InputMaybe<Scalars['Boolean']['input']>;
   /** New disambiguation (at most 128 characters). */
   disambiguation?: InputMaybe<Scalars['String']['input']>;
   /** New display name (at most 64 characters). */
   gamertag?: InputMaybe<Scalars['String']['input']>;
+  /** True pauses the agent (immediately halting /v1/model/* with AGENT_PAUSED and queuing a pause command); false resumes it. */
+  paused?: InputMaybe<Scalars['Boolean']['input']>;
   /** The AI agent user id to update. */
   userId: Scalars['BigInt']['input'];
 };

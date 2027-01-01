@@ -2191,6 +2191,1035 @@ type OrgSigningKey {
   revokedAt: DateTime
 }
 
+type Checkout {
+  """Unique checkout id (BigInt as a decimal string)."""
+  checkoutId: BigInt!
+  """User who initiated the checkout (BigInt as a decimal string)."""
+  userId: BigInt!
+  """Payment processor handling this checkout."""
+  provider: PaymentProvider!
+  """
+  Why the checkout was created; determines the side effect applied on completion.
+  """
+  purpose: CheckoutPurpose!
+  """
+  Current lifecycle state, updated by webhook reconciliation (not by the redirect).
+  """
+  status: CheckoutStatus!
+  """
+  Charge amount in minor currency units (cents) of `currency`, as a BigInt decimal string; null when the purpose carries no amount.
+  """
+  amountCents: BigInt
+  """
+  ISO-4217 currency code for `amountCents`, lowercase (e.g. "usd"); null when no amount applies.
+  """
+  currency: String
+  """
+  Identifier of the session/order in the provider (e.g. Stripe Checkout Session id, PayPal Order id). `pending:<checkoutId>` until the provider has answered, and for a checkout the provider never opened.
+  """
+  externalId: String!
+  """
+  Provider-hosted URL to redirect the user to in order to complete payment.
+  """
+  externalUrl: String!
+  """
+  Target organization for the purpose (BigInt as a decimal string); null when not applicable.
+  """
+  orgId: BigInt
+  """
+  Target app for the purpose (BigInt as a decimal string); null when not applicable.
+  """
+  appId: BigInt
+  """
+  Access tier being purchased (BigInt as a decimal string); set for APP_ACCESS_PURCHASE, otherwise null.
+  """
+  tierId: BigInt
+  """
+  Why the checkout failed, when `status` is FAILED; null otherwise. A fixed sentence when the provider would not open the checkout or when the payment was not applied; the provider’s reason for the decline when it declined the payment.
+  """
+  error: String
+  """When the checkout was created (ISO-8601 UTC timestamp)."""
+  createdAt: DateTime!
+  """
+  When the checkout reached COMPLETED (ISO-8601 UTC timestamp); null until then.
+  """
+  completedAt: DateTime
+  """
+  When the provider session expires if still unpaid (ISO-8601 UTC timestamp); null if there is no expiry.
+  """
+  expiresAt: DateTime
+}
+
+"""External payment processor for a checkout."""
+enum PaymentProvider {
+  """
+  Stripe Checkout. Hosted card payment session; completion is confirmed via Stripe webhooks.
+  """
+  STRIPE
+  """
+  PayPal. Hosted approval flow; the approved order is captured via capturePaypalCheckout (which completes the checkout), with PayPal webhooks as backup reconciliation.
+  """
+  PAYPAL
+}
+
+"""
+Why the checkout exists. Drives which side effect runs on webhook completion: ORG_WALLET_TOPUP credits an org_wallet; PLAYER_WALLET_TOPUP credits the caller's player_wallet; APP_ACCESS_PURCHASE upserts app_user_access; DONATION inserts donations; PROPERTY_TOKENS credits property_tokens; SHARED_APP_SUBSCRIPTION activates a paid shared-environment app slot.
+"""
+enum CheckoutPurpose {
+  """
+  Add funds to an organization wallet. Requires orgId and amountCents, and the caller must hold the org "manage_billing" permission. Credits the org wallet on completion.
+  """
+  ORG_WALLET_TOPUP
+  """
+  Add funds to the caller's own player wallet, which pays for their mods past the monthly trial (see PlayerWallet). Requires amountCents only — any authenticated user may fund their own wallet; no org permission is involved. Credits the player wallet idempotently on completion.
+  """
+  PLAYER_WALLET_TOPUP
+  """
+  Purchase a user's access to an app at a given tier. Requires appId and tierId. Upserts app_user_access on completion.
+  """
+  APP_ACCESS_PURCHASE
+  """
+  Deprecated. Historically a one-off donation to an app. No longer purchasable and rejected at runtime by createCheckout.
+  """
+  DONATION @deprecated(reason: "No longer purchasable; use ORG_WALLET_TOPUP or APP_ACCESS_PURCHASE. Retained for historical checkouts.")
+  """
+  Deprecated. Historically a purchase of in-world property tokens. No longer purchasable and rejected at runtime by createCheckout.
+  """
+  PROPERTY_TOKENS @deprecated(reason: "No longer purchasable; use ORG_WALLET_TOPUP or APP_ACCESS_PURCHASE. Retained for historical checkouts.")
+  """
+  @deprecated Legacy recurring subscription for a paid shared app slot. No longer purchasable via createCheckout; retained for historical checkouts and webhook reconciliation.
+  """
+  SHARED_APP_SUBSCRIPTION @deprecated(reason: "Shared apps are billed for metered usage from the org wallet. Publish via publishAppToShared and top up with ORG_WALLET_TOPUP.")
+}
+
+"""
+Lifecycle state of a Checkout. Updated by webhook reconciliation, not by the redirect URL.
+"""
+enum CheckoutStatus {
+  """
+  Created and awaiting payment. Initial state right after createCheckout; the user has not finished paying yet.
+  """
+  PENDING
+  """
+  Payment succeeded and the purpose side effect was applied (e.g. wallet credited). Terminal success state.
+  """
+  COMPLETED
+  """
+  Payment attempt failed or was declined; see the checkout `error` field for details. Terminal failure state.
+  """
+  FAILED
+  """
+  The provider session expired before payment completed (see `expiresAt`). Terminal state.
+  """
+  EXPIRED
+  """
+  The user abandoned or canceled the checkout before completion. Terminal state.
+  """
+  CANCELED
+}
+
+"""
+Public platform discovery. Clients/SDKs read the shared Application API URL here to route apps deployed to the shared environment.
+"""
+type PlatformConfig {
+  """Shared Application API HTTP/GraphQL root for shared-environment apps."""
+  sharedApplicationApiUrl: String
+  """Shared Application API HTTP/GraphQL root for shared-environment apps."""
+  sharedGameApiUrl: String @deprecated(reason: "Use sharedApplicationApiUrl: the Game API is now the Application API. Removed on January 1, 2027.")
+  """Shared Application API WebSocket root (subscriptions / UDP proxy)."""
+  sharedApplicationApiWsUrl: String
+  """Shared Application API WebSocket root (subscriptions / UDP proxy)."""
+  sharedGameApiWsUrl: String @deprecated(reason: "Use sharedApplicationApiWsUrl: the Game API is now the Application API. Removed on January 1, 2027.")
+  """Free shared app slots an org gets before usage is wallet-billed."""
+  freeAppsPerOrg: Int!
+}
+
+"""
+@deprecated Legacy monthly app-slot subscription plan. New shared publishes use wallet usage billing.
+"""
+type SharedEnvPlan {
+  """Plan id (BigInt)."""
+  planId: BigInt!
+  """Stable machine-readable plan code."""
+  code: String!
+  """Human-readable plan name."""
+  name: String!
+  description: String
+  """Recurring price per billing interval, in cents."""
+  priceCents: BigInt!
+  """ISO-4217 currency for priceCents, e.g. 'USD'."""
+  currency: String!
+  """Billing cadence, e.g. 'month' or 'year'."""
+  billingInterval: String!
+  """Plan status, e.g. 'active' (offered) or 'archived'."""
+  status: String!
+}
+
+"""
+@deprecated Legacy paid shared-environment subscription for an app slot. Null when the app has none.
+"""
+type AppSharedSubscription {
+  """App id (BigInt)."""
+  appId: BigInt!
+  """Owning organization id (BigInt)."""
+  orgId: BigInt!
+  """Subscribed plan id (BigInt). Null when not on a paid plan."""
+  planId: BigInt
+  """Payment provider backing the subscription, e.g. 'stripe'."""
+  provider: String
+  """Subscription status, e.g. 'active', 'past_due', or 'canceled'."""
+  status: String!
+  """End of the current paid period (when access lapses if not renewed)."""
+  currentPeriodEnd: DateTime
+}
+
+"""
+The shared-environment runtime gate + current billing-window usage for an app.
+"""
+type AppRuntimeState {
+  """App id (BigInt)."""
+  appId: BigInt!
+  """Where the app runs (none / shared / dedicated)."""
+  deploymentTarget: AppDeploymentTarget!
+  """Current runtime gate decision (active / grace / denied / suspended)."""
+  runtimeStatus: AppRuntimeStatus!
+  """
+  insufficient_funds | spend_cap | subscription_lapsed | payment_method_required when not active. payment_method_required: the free-tier card requirement (freeTierCardRequirement) applies to the organization, and it has no saved card and no exemption. Historical rows may carry free_allowance, which the gate no longer produces.
+  """
+  runtimeDenialReason: String
+  """Owning org wallet balance, in cents."""
+  walletBalanceCents: BigInt!
+  """Spend so far in the current hour window, in cents."""
+  currentHourUsageCents: BigInt!
+  """Spend so far in the current day window, in cents."""
+  currentDayUsageCents: BigInt!
+  """
+  Per-app hourly spend cap in cents (set via setAppSpendCaps). Null = no cap.
+  """
+  hourlyLimitCents: BigInt
+  """
+  Per-app daily spend cap in cents (set via setAppSpendCaps). Null = no cap.
+  """
+  dailyLimitCents: BigInt
+  """Spend so far in the current calendar month (UTC), in cents."""
+  currentMonthUsageCents: BigInt!
+  """
+  Per-app monthly budget in cents (set via setAppBudget). Null = no budget. The app is refused with spend_cap once this month's spend reaches it.
+  """
+  monthlyLimitCents: BigInt
+}
+
+"""
+Where an app runs: none (draft), shared (the shared Application API), or dedicated (a provisioned environment).
+"""
+enum AppDeploymentTarget {
+  """Draft / unpublished: the app is not deployed to any runtime."""
+  NONE
+  """Runs on the multi-tenant shared Application API (publishAppToShared)."""
+  SHARED
+  """Runs on a dedicated, org-provisioned environment."""
+  DEDICATED
+}
+
+"""
+A shared app row in the org free-slot portfolio (free / reserved / paid credit).
+"""
+type FreeAppQuotaApp {
+  """App id (BigInt)."""
+  appId: BigInt!
+  """App display name."""
+  name: String!
+  """URL slug for the app."""
+  slug: String!
+  """
+  True when the app consumes a free org slot (shared, not archived, no active subscription, no reserved realtime capacity). Only a REALTIME (UDP) reservation releases a slot; a GraphQL operations reservation does not.
+  """
+  consumesFreeSlot: Boolean!
+  """
+  Reserved REALTIME (UDP) capacity in bytes/sec (0 when none). This is the dimension that decides free-slot consumption; a GraphQL operations reservation is separate and is not reported here. Same value as App.reservedUdpBytesPerSec.
+  """
+  reservedEgressBytesPerSec: BigInt!
+  """True when the app has an active legacy shared subscription."""
+  hasActiveSubscription: Boolean!
+  """
+  How this app is credited: 'free_slot', 'reserved', or 'paid_subscription'.
+  """
+  creditKind: String!
+}
+
+"""An org's free shared app slot quota usage."""
+type FreeAppQuota {
+  """Organization id (BigInt)."""
+  orgId: BigInt!
+  """Total free shared app slots granted to the org."""
+  quota: Int!
+  """Free slots currently in use."""
+  usedFree: Int!
+  """Apps on a paid subscription (do not consume free slots)."""
+  paidApps: Int!
+  """Apps with reserved throughput (premium; do not consume free slots)."""
+  reservedApps: Int!
+  """Free slots still available (quota − usedFree)."""
+  remainingFree: Int!
+  """Shared apps with free-slot / reserved / paid credit status."""
+  apps: [FreeAppQuotaApp!]!
+}
+
+"""
+Result of setAppReservedThroughput: updated app + reservation fee debited (0 when downgrading or unchanged).
+"""
+type SetAppReservedThroughputResult {
+  """App after the reservation change."""
+  app: App!
+  """
+  Cents debited from the org wallet for this change (prorated upgrade). 0 when clearing or lowering reservation.
+  """
+  chargedCents: BigInt!
+}
+
+"""
+Result of publishing an app to the shared environment. All paths publish immediately. Usage above the free allowances is billed from the organization wallet: each app has the rate card's monthly allowances until allowancePool.effectiveFrom, and from then the organization's apps share one allowance.
+"""
+type PublishAppResult {
+  appId: BigInt!
+  """
+  True when the app uses a free org app-slot (under the quota). A count only: it does not change what is free or billed (see orgFreeAppQuota).
+  """
+  free: Boolean!
+  """@deprecated Always null — subscriptions replaced by wallet billing."""
+  checkout: Checkout
+}
+
+"""Org off-session auto-billing configuration."""
+type OrgAutoBilling {
+  """Organization id (BigInt)."""
+  orgId: BigInt!
+  """Whether off-session auto-billing is enabled."""
+  enabled: Boolean!
+  """Max auto-billed per period in cents. Null = no limit."""
+  limitCents: BigInt
+  """Reset window for the per-period auto-billed total, e.g. 'month'."""
+  period: String!
+  """Amount already auto-billed in the current period, in cents."""
+  autoBilledThisPeriodCents: BigInt!
+  """Amount to top up the wallet by on each auto-recharge, in cents."""
+  rechargeAmountCents: BigInt!
+  """
+  Wallet balance at or below which an auto-recharge is triggered, in cents.
+  """
+  lowWaterThresholdCents: BigInt!
+  """True when a vaulted payment method exists to charge off-session."""
+  hasPaymentMethod: Boolean!
+  """Most recent auto-billing failure message, if any."""
+  lastError: String
+}
+
+"""A saved (vaulted) off-session payment method."""
+type SavedPaymentMethod {
+  """Payment method id (BigInt)."""
+  paymentMethodId: BigInt!
+  """Payment provider, e.g. 'stripe'."""
+  provider: String!
+  """Card brand, e.g. 'visa'. Null for non-card methods."""
+  brand: String
+  """Last 4 digits of the card, if applicable."""
+  last4: String
+  """True when this is the org default method charged off-session."""
+  isDefault: Boolean!
+  """Method status, e.g. 'active' or 'expired'."""
+  status: String!
+}
+
+"""
+Stripe SetupIntent handle the browser uses to vault a card for auto-billing.
+"""
+type PaymentMethodSetup {
+  """Provider customer id (e.g. Stripe customer) the card is vaulted under."""
+  externalCustomerId: String!
+  """SetupIntent client secret the browser confirms to vault the card."""
+  clientSecret: String
+  """Provider publishable key for the browser SDK."""
+  publishableKey: String
+}
+
+"""
+A single inbound payment-provider webhook event from the reconciliation audit log.
+"""
+type PaymentEventRecord {
+  """Unique payment-event id (BigInt as a decimal string)."""
+  eventId: BigInt!
+  """Provider that delivered this webhook event."""
+  provider: PaymentProvider!
+  """
+  Provider-assigned event id, unique per provider; used to make webhook handling idempotent.
+  """
+  externalEventId: String!
+  """
+  Provider event type string (e.g. "checkout.session.completed" for Stripe).
+  """
+  eventType: String!
+  """
+  Checkout this event was matched to (BigInt as a decimal string); null if it could not be matched.
+  """
+  checkoutId: BigInt
+  """
+  When the event was successfully processed (ISO-8601 UTC timestamp); null if not yet processed.
+  """
+  processedAt: DateTime
+  """Error message if processing this event failed; null on success."""
+  error: String
+  """When the event was received (ISO-8601 UTC timestamp)."""
+  createdAt: DateTime!
+}
+
+"""
+A page of payment webhook events with offset/limit pagination metadata.
+"""
+type PaymentEventsPage {
+  """The webhook events on this page, ordered newest first."""
+  items: [PaymentEventRecord!]!
+  """
+  Offset/limit pagination metadata (totalCount, limit, offset) for this result set.
+  """
+  pageInfo: PageInfo!
+}
+
+"""A page of checkouts with offset/limit pagination metadata."""
+type CheckoutsPage {
+  """The checkouts on this page, ordered newest first."""
+  items: [Checkout!]!
+  """
+  Offset/limit pagination metadata (totalCount, limit, offset) for this result set.
+  """
+  pageInfo: PageInfo!
+}
+
+"""An edge in a Checkout connection."""
+type CheckoutEdge {
+  """Opaque cursor for this edge."""
+  cursor: String!
+  """The node at the end of this edge."""
+  node: Checkout!
+}
+
+"""
+A Relay cursor connection over Checkout records. Page with first/after; pass pageInfo.endCursor back as after for the next page.
+"""
+type CheckoutsConnection {
+  """Edges on this page."""
+  edges: [CheckoutEdge!]!
+  """Pagination metadata."""
+  pageInfo: ConnectionPageInfo!
+  """
+  Total matching records across all pages, when known (null for sources that do not compute a total).
+  """
+  totalCount: Int
+}
+
+"""An edge in a PaymentEventRecord connection."""
+type PaymentEventRecordEdge {
+  """Opaque cursor for this edge."""
+  cursor: String!
+  """The node at the end of this edge."""
+  node: PaymentEventRecord!
+}
+
+"""
+A Relay cursor connection over PaymentEventRecord rows. Page with first/after; pass pageInfo.endCursor back as after for the next page.
+"""
+type PaymentEventsConnection {
+  """Edges on this page."""
+  edges: [PaymentEventRecordEdge!]!
+  """Pagination metadata."""
+  pageInfo: ConnectionPageInfo!
+  """
+  Total matching records across all pages, when known (null for sources that do not compute a total).
+  """
+  totalCount: Int
+}
+
+"""
+The smallest wallet top-ups createCheckout accepts, and the smallest auto-recharge amounts. A smaller amount is refused with TOP_UP_BELOW_MINIMUM.
+"""
+type WalletTopUpMinimums {
+  """
+  An organization wallet (ORG_WALLET_TOPUP, setAutoBilling), in USD cents.
+  """
+  orgWalletCents: BigInt!
+  """
+  A player wallet (PLAYER_WALLET_TOPUP, setPlayerAutoBilling), in USD cents.
+  """
+  playerWalletCents: BigInt!
+  """The currency both are in: usd."""
+  currency: String!
+}
+
+"""
+The caller's player wallet: one platform-scoped balance, across every org and app they play in, that pays for the player's mods past their monthly trial (250,000 compute units a month in each app, or one trial across an organization's apps from playerTrialPool.perOrganizationFrom) and for any Agentic Studio model requests charged to them. Out-of-band from org wallets — player usage never touches an org's money.
+"""
+type PlayerWallet {
+  """Wallet id."""
+  walletId: BigInt!
+  """The owning player user id."""
+  userId: BigInt!
+  """
+  Current balance in MICRO-USD (1 USD = 1,000,000). The unit of account since 2026-09-11; nothing is rounded. May go negative when accrued usage settles against an empty wallet.
+  """
+  balanceMicrousd: BigInt!
+  """
+  Micro-USD held against in-flight request-priced usage (a model turn reserves its worst case before it runs). Spendable = balanceMicrousd - holdsMicrousd.
+  """
+  holdsMicrousd: BigInt!
+  """DEPRECATED. balanceMicrousd / 10,000 truncated toward zero."""
+  balanceCents: BigInt! @deprecated(reason: "Derived from balanceMicrousd (truncated toward zero). Read balanceMicrousd.")
+  """ISO currency code (lowercase)."""
+  currency: String!
+  """Wallet creation time."""
+  createdAt: DateTime!
+}
+
+"""
+One player-wallet ledger entry: top-ups, usage debits, auto-recharges, refunds, purchases, payouts and adjustments. A usage debit carries the app and charges what one dimension's running total for its period now costs beyond what was already charged, the app's markup included, so a period can bring several debits as its usage arrives; its description names the dimension and the period.
+"""
+type PlayerWalletTransaction {
+  """Transaction id."""
+  transactionId: BigInt!
+  """The wallet."""
+  walletId: BigInt!
+  """The owning player user id."""
+  userId: BigInt!
+  """Signed amount in micro-USD (debits negative). Exact."""
+  amountMicrousd: BigInt!
+  """Balance in micro-USD after this entry."""
+  balanceAfterMicrousd: BigInt!
+  """DEPRECATED. amountMicrousd / 10,000 truncated toward zero."""
+  amountCents: BigInt! @deprecated(reason: "Derived from amountMicrousd (truncated toward zero). Read amountMicrousd.")
+  """DEPRECATED. balanceAfterMicrousd / 10,000 truncated toward zero."""
+  balanceAfter: BigInt! @deprecated(reason: "Derived from balanceAfterMicrousd. Read balanceAfterMicrousd.")
+  """
+  What produced this entry. The complete set of values this API writes: "topup" (credit from a completed checkout, positive), "auto_recharge" (off-session automatic recharge, positive), "payout_credit" (marketplace seller payout, positive), "refund" (marketplace refund returned to the buyer, positive), "usage_debit" (metered player usage in one app: the increase in what one dimension's period total costs since the last debit for it, markup included, negative), "purchase" (marketplace purchase, negative), "adjustment" (operator or dispute-clawback correction, signed).
+  """
+  transactionType: String!
+  """Human description."""
+  description: String
+  """
+  External reference: the checkout or PaymentIntent id of a top-up, or for a usage debit the ledger charge it settles ("charge:<chargeId>:<n>", the n-th debit of that charge).
+  """
+  referenceId: String
+  """The app a usage debit covers; null for wallet-level entries."""
+  appId: BigInt
+  """Entry time."""
+  createdAt: DateTime!
+}
+
+"""
+A player's self-set spend cap (06 §2a): a daily/monthly ceiling globally or per app. The effective runtime limit is min(developer policy, self-cap, wallet balance); hitting a cap pauses that player's mods with PLAYER_SPEND_CAP, never their play.
+"""
+type PlayerSpendCap {
+  """The owning player user id."""
+  userId: BigInt!
+  """Cap scope: 'global' or 'app'."""
+  scope: String!
+  """The app id for app scope; null for global."""
+  scopeRef: BigInt
+  """Daily ceiling in cents; null = no daily cap."""
+  dailyLimitCents: BigInt
+  """Calendar-month ceiling in cents; null = no monthly cap."""
+  monthlyLimitCents: BigInt
+  """Spend counted against the daily cap so far today."""
+  currentDayUsageCents: BigInt!
+  """Spend counted against the monthly cap so far this month."""
+  currentMonthUsageCents: BigInt!
+}
+
+"""
+A pending player card-vault (P4b): the Stripe SetupIntent the browser confirms to save a card off-session, enabling wallet auto-recharge and rent auto-renew. On success a setup_intent.succeeded webhook persists the card.
+"""
+type PlayerCardSetup {
+  """Stripe SetupIntent client secret the browser confirms."""
+  clientSecret: String
+  """Stripe publishable key the browser needs to confirm the card."""
+  publishableKey: String
+  """The Stripe customer id the card is attached to."""
+  externalCustomerId: String!
+}
+
+"""
+Off-session auto-recharge settings for the player wallet (the org auto-billing twin): when enabled with a vaulted card, the player gate tops the wallet up before denying for insufficient funds.
+"""
+type PlayerAutoBilling {
+  """The owning player user id."""
+  userId: BigInt!
+  """Whether auto-recharge is enabled."""
+  enabled: Boolean!
+  """Per-period auto-recharge ceiling in cents; null = no limit."""
+  limitCents: BigInt
+  """Amount auto-billed so far this period."""
+  autoBilledThisPeriodCents: BigInt!
+  """Amount charged per auto-recharge."""
+  rechargeAmountCents: BigInt!
+  """Balance threshold that triggers a recharge."""
+  lowWaterThresholdCents: BigInt!
+  """Whether an active vaulted card is attached."""
+  hasPaymentMethod: Boolean!
+  """Last auto-recharge failure, if any."""
+  lastError: String
+}
+
+"""
+One player usage charge from the hourly cents-era billing: a (player, app, closed clock hour) row. The lossless ledger, on by default, replaced that billing and writes no rows here, so the list ends where the ledger took over; usage since is in playerWalletTransactions as "usage_debit" entries. amountCents = platformCents + markupCents: what the platform charged and what the studio added.
+"""
+type PlayerUsageCharge {
+  """Charge id."""
+  chargeId: BigInt!
+  """The owning player user id."""
+  userId: BigInt!
+  """The app the usage ran in."""
+  appId: BigInt!
+  """Billed hour start (inclusive)."""
+  periodStart: DateTime!
+  """Billed hour end (exclusive)."""
+  periodEnd: DateTime!
+  """Total debited cents."""
+  amountCents: BigInt!
+  """Platform component (base rate card)."""
+  platformCents: BigInt!
+  """Studio markup component (the app's player_rate_markup_bps)."""
+  markupCents: BigInt!
+  """ISO currency code."""
+  currency: String!
+  """JSON per-metric usage/billing snapshot for the hour."""
+  usageSnapshotJson: String!
+  """When the charge posted."""
+  createdAt: DateTime!
+}
+
+"""
+The caller's per-app player runtime gate state (the app runtime_status twin, player-scoped): 'active', 'grace', or 'denied' with a typed reason. Non-active pauses the player's grid compute only — an unfunded wallet stops your mods, not your game.
+"""
+type PlayerRuntimeState {
+  """The player user id."""
+  userId: BigInt!
+  """The app."""
+  appId: BigInt!
+  """'active', 'grace', or 'denied'."""
+  status: String!
+  """PLAYER_WALLET_EMPTY or PLAYER_SPEND_CAP when not active."""
+  reason: String
+  """Last gate evaluation that changed state."""
+  updatedAt: DateTime!
+}
+
+"""
+Per-player usage row for studio diagnostics (top spenders / quota utilization): one (player, app) aggregate over a window.
+"""
+type AppPlayerUsageRow {
+  """The player (grid owner)."""
+  userId: BigInt!
+  """Player compute units used."""
+  computeUnits: BigInt!
+  """
+  Legacy: the removed engines' player automation units. Always 0 for usage since the legacy engines were removed; kept for the API shape until the migration.
+  """
+  automationUnits: BigInt!
+  """
+  Legacy: compile submissions of the removed player-compute engine (mod builds are not counted). Always 0 for usage since the legacy engines were removed; kept for the API shape until the migration.
+  """
+  compileCount: Int!
+  """Micro-USD charged to the player for this app in the window (exact)."""
+  chargedMicrousd: BigInt!
+  """DEPRECATED. chargedMicrousd / 10,000 truncated toward zero."""
+  chargedCents: BigInt! @deprecated(reason: "Derived from chargedMicrousd (truncated). Read chargedMicrousd.")
+}
+
+"""Per-app model provider data consent state for an adult human account."""
+type AgentAppConsentStatus {
+  """Numeric app id (BigInt serialized as a decimal string)."""
+  appId: BigInt!
+  """True when provider-data consent is currently accepted."""
+  consented: Boolean!
+  """Timestamp when consent was recorded, or null if not accepted."""
+  consentedAt: DateTime
+}
+
+"""
+Owner onboarding readiness checklist for running AI agents and metered model calls.
+"""
+type AgentOwnerReadiness {
+  """True when the signed-in account is a verified 18+ adult."""
+  isAdult: Boolean!
+  """True when the account email address is confirmed."""
+  emailConfirmed: Boolean!
+  """True when current Player Terms have been accepted."""
+  playerTermsAccepted: Boolean!
+  """Current player wallet balance in micro-USD (1,000,000 = $1)."""
+  walletBalanceMicrousd: BigInt!
+  """In-flight holds on the player wallet in micro-USD."""
+  walletHoldsMicrousd: BigInt!
+  """
+  Combined UTC-day model spend across all of this owner’s AI agents in micro-USD.
+  """
+  todayTotalAgentSpendMicrousd: BigInt!
+  """Provider-data consent status for each requested app id."""
+  appConsents: [AgentAppConsentStatus!]!
+}
+
+"""
+Live app that admits external person-owned AI agents, for Studio’s searchable credential App Picker.
+"""
+type ExternalAgentAppOption {
+  """Numeric app id (BigInt serialized as a decimal string)."""
+  appId: BigInt!
+  """Human-readable application name."""
+  name: String!
+  """Application slug within its organization."""
+  slug: String!
+  """Owning organization display name."""
+  orgName: String!
+  """Visibility (PUBLIC, UNLISTED, PRIVATE)."""
+  visibility: String!
+  """True if the signed-in owner already holds active access to this app."""
+  hasAccess: Boolean!
+  """
+  True if the signed-in owner has accepted model provider consent for this app.
+  """
+  providerConsented: Boolean!
+  """
+  Model IDs currently allowed for this app under the effective Crowdy Studio Agent policy.
+  """
+  allowedModelIds: [String!]!
+}
+
+"""Model catalog entry available for an AI agent’s defaultModel setting."""
+type AvailableAgentModelOption {
+  """Canonical model identifier."""
+  modelId: String!
+  """True when this model accepts image inputs on this tier."""
+  supportsImages: Boolean!
+  """Input price in micro-USD per million tokens."""
+  inputMicrousdPerMillion: BigInt!
+  """Output price in micro-USD per million tokens."""
+  outputMicrousdPerMillion: BigInt!
+}
+
+"""One delegated adult human controller entry on an AI agent’s ACL."""
+type AgentControllerGrant {
+  """Target AI agent user id."""
+  agentUserId: BigInt!
+  """Delegated adult human controller user id."""
+  controllerUserId: BigInt!
+  """Controller’s public gamertag."""
+  gamertag: String
+  """Controller’s optional disambiguation."""
+  disambiguation: String
+  """Optional app id scoping this grant; null applies across all apps."""
+  appId: BigInt
+  """
+  Granted control scopes (subset of read:status, command:stop, command:movement, command:instruct).
+  """
+  scopes: [String!]!
+  """When this grant was created."""
+  createdAt: DateTime!
+  """When this grant was last updated."""
+  updatedAt: DateTime!
+}
+
+"""
+Summary of an AI agent owned by another adult player that the signed-in user has been granted access to control.
+"""
+type ControlledAgentSummary {
+  """AI agent user id."""
+  agentUserId: BigInt!
+  """Owning adult human user id."""
+  ownerUserId: BigInt!
+  """Owning human’s public gamertag."""
+  ownerGamertag: String
+  """AI agent’s public gamertag."""
+  gamertag: String
+  """AI agent’s optional disambiguation."""
+  disambiguation: String
+  """Owner-configured description/notes."""
+  description: String
+  """Whether the agent is currently paused by its owner."""
+  paused: Boolean!
+  """Whether the agent is disabled."""
+  disabled: Boolean!
+  """Optional app scope of this controller grant (null = all apps)."""
+  appId: BigInt
+  """Scopes granted to the calling user on this agent."""
+  scopes: [String!]!
+  """True when the agent sent a heartbeat within the last 60 seconds."""
+  online: Boolean!
+}
+
+"""
+One age-unfiltered candidate controller entry resolved into an agent’s live controller policy. Consumers must NOT treat inclusion here as proof of 18+ status; authoritative minor safety is enforced by sendAgentCommand and authoritative game servers.
+"""
+type ResolvedAgentController {
+  """Candidate direct-human controller user id (not age-verified here)."""
+  userId: BigInt!
+  """Authorized user’s public gamertag."""
+  gamertag: String
+  """Authorized user’s optional disambiguation."""
+  disambiguation: String
+  """Effective control scopes held by this user in the target app."""
+  scopes: [String!]!
+}
+
+"""
+Authoritative controller policy returned to an authenticated AI agent app token (or game server acting on its session) for one app.
+"""
+type AgentControllerPolicy {
+  """AI agent user id."""
+  agentUserId: BigInt!
+  """Adult human owner user id (null for org-owned agents)."""
+  ownerUserId: BigInt
+  """Owner’s public gamertag."""
+  ownerGamertag: String
+  """App id this policy was resolved for."""
+  appId: BigInt!
+  """Whether the owner currently has this agent paused."""
+  paused: Boolean!
+  """Owner-selected default model ID, if any."""
+  defaultModel: String
+  """Configured controller access mode."""
+  accessMode: AgentAccessMode!
+  """Configured group id when accessMode is GROUP."""
+  accessGroupId: BigInt
+  """Scopes granted to adult friends when accessMode is FRIENDS."""
+  friendsScopes: [String!]!
+  """Scopes granted to adult group members when accessMode is GROUP."""
+  groupScopes: [String!]!
+  """
+  Scopes granted to any verified 18+ player when accessMode is PUBLIC_OPT_IN.
+  """
+  publicScopes: [String!]!
+  """
+  Age-unfiltered candidate controller entries (explicit allowlist plus resolved contacts/group members for this app, excluding owner-blocked users). Do not trust as age-verified; 18+ checks run on sendAgentCommand and authoritative game servers.
+  """
+  controllers: [ResolvedAgentController!]!
+}
+
+"""
+Who may view or send remote commands to an AI agent. OWNER_ONLY (default) is fail-closed; non-owner controllers must always be verified 18+ human accounts.
+"""
+enum AgentAccessMode {
+  OWNER_ONLY
+  ALLOWLIST
+  FRIENDS
+  GROUP
+  PUBLIC_OPT_IN
+}
+
+"""One remote control command queued for or executed by an AI agent."""
+type AgentCommandRecord {
+  """Unique command id."""
+  commandId: BigInt!
+  """Target AI agent user id."""
+  agentUserId: BigInt!
+  """Optional target app id."""
+  appId: BigInt
+  """User id of the owner or authorized controller who issued this command."""
+  issuedByUserId: BigInt!
+  """Public gamertag of the issuer."""
+  issuedByGamertag: String
+  """Command source ("studio" or "game")."""
+  source: String!
+  """Command kind."""
+  kind: AgentCommandKind!
+  """Preempt vs queue priority."""
+  priority: AgentCommandPriority!
+  """JSON-encoded command payload (e.g. instruction text or waypoint name)."""
+  payloadJson: String!
+  """Current command lifecycle status."""
+  status: AgentCommandStatus!
+  """Short completion or error summary reported by the runner."""
+  resultSummary: String
+  """When the command was queued."""
+  createdAt: DateTime!
+  """When the command was last updated."""
+  updatedAt: DateTime!
+}
+
+"""Structured remote control command kind for an AI agent."""
+enum AgentCommandKind {
+  STOP
+  PAUSE
+  RESUME
+  STAY
+  COME
+  FOLLOW
+  NAVIGATE_WAYPOINT
+  INSTRUCT
+  END_SESSIONS
+}
+
+"""
+Whether a remote command interrupts the active task immediately (PREEMPT) or queues next (QUEUE).
+"""
+enum AgentCommandPriority {
+  PREEMPT
+  QUEUE
+}
+
+"""Lifecycle status of a remote AI agent command."""
+enum AgentCommandStatus {
+  QUEUED
+  ACKED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+"""Live telemetry heartbeat reported by an AI agent runner for one app."""
+type AgentLiveStatus {
+  """AI agent user id."""
+  agentUserId: BigInt!
+  """App id this heartbeat came from."""
+  appId: BigInt!
+  """True when updatedAt is within the last 60 seconds."""
+  online: Boolean!
+  """Reported runtime mode (STANDBY, ACTIVE, FOLLOWING, PAUSED)."""
+  mode: AgentHeartbeatMode!
+  """Current high-level task description, if any."""
+  activeTask: String
+  """Currently executing skill name, if any."""
+  activeSkill: String
+  """Short progress string, if any."""
+  progress: String
+  """JSON object string of position ({ x, y, z, dimension })."""
+  positionJson: String
+  """JSON object string of vitals ({ health, food })."""
+  vitalsJson: String
+  """JSON array/object string of notable inventory items."""
+  topInventoryJson: String
+  """JSON array/object string of saved waypoints."""
+  waypointsJson: String
+  """Agent runner version string."""
+  runnerVersion: String
+  """Timestamp of the most recent heartbeat."""
+  updatedAt: DateTime!
+}
+
+"""Current runtime activity mode reported by an AI agent runner."""
+enum AgentHeartbeatMode {
+  STANDBY
+  ACTIVE
+  FOLLOWING
+  PAUSED
+}
+
+"""Model spend and token breakdown for one model ID."""
+type AgentModelUsageBreakdown {
+  """Requested model identifier."""
+  modelId: String!
+  """Request count in the selected window."""
+  requests: BigInt!
+  """Rate-carded charge in micro-USD (1,000,000 = $1)."""
+  chargeMicrousd: BigInt!
+  """Total prompt tokens."""
+  promptTokens: BigInt!
+  """Total completion tokens."""
+  completionTokens: BigInt!
+  """Total reasoning tokens."""
+  reasoningTokens: BigInt!
+}
+
+"""One recent model endpoint request made by an AI agent."""
+type AgentRecentModelRequest {
+  """Unique usage UUID."""
+  usageId: String!
+  """App id."""
+  appId: BigInt!
+  """Requested model identifier."""
+  requestedModel: String!
+  """Resolved provider model identifier, if reported."""
+  resolvedModel: String
+  """Settlement status (RESERVED, COMPLETED, FAILED)."""
+  status: String!
+  """Prompt tokens."""
+  promptTokens: BigInt!
+  """Completion tokens."""
+  completionTokens: BigInt!
+  """Reasoning tokens."""
+  reasoningTokens: BigInt!
+  """Charge in micro-USD."""
+  chargeMicrousd: BigInt!
+  """When the request occurred."""
+  occurredAt: DateTime!
+}
+
+"""
+Owner-session per-agent model and platform cost breakdown plus active daily/monthly spend caps.
+"""
+type AgentUsageSummary {
+  """AI agent user id."""
+  agentUserId: BigInt!
+  """Optional app id filter applied, or null for all apps."""
+  appId: BigInt
+  """Time window in UTC days (1 = Today, 7, or 30)."""
+  windowDays: Int!
+  """Total model requests in the window."""
+  totalRequests: BigInt!
+  """Total model inference charge in micro-USD in the window."""
+  totalChargeMicrousd: BigInt!
+  """Total prompt tokens in the window."""
+  totalPromptTokens: BigInt!
+  """Total completion tokens in the window."""
+  totalCompletionTokens: BigInt!
+  """Total reasoning tokens in the window."""
+  totalReasoningTokens: BigInt!
+  """Agent’s current UTC-day settled + held model spend in micro-USD."""
+  dailySpendMicrousd: BigInt!
+  """Agent’s current UTC-month settled + held model spend in micro-USD."""
+  monthlySpendMicrousd: BigInt!
+  """
+  Optional per-agent UTC-day spend cap in micro-USD (null = no per-agent daily cap).
+  """
+  dailySpendCapMicrousd: BigInt
+  """
+  Optional per-agent UTC-month spend cap in micro-USD (null = no per-agent monthly cap).
+  """
+  monthlySpendCapMicrousd: BigInt
+  """
+  Platform compute/mod spend attributed to this agent in the window (micro-USD).
+  """
+  platformComputeMicrousd: BigInt!
+  """Breakdown of model requests, tokens, and micro-USD charge by model ID."""
+  byModel: [AgentModelUsageBreakdown!]!
+  """Most recent model requests made by this agent."""
+  recentRequests: [AgentRecentModelRequest!]!
+}
+
+"""
+One audit timeline event for an AI agent (sign-in, credential, ACL, pause, or cap change).
+"""
+type AgentAuditEvent {
+  """Unique audit event id."""
+  eventId: BigInt!
+  """AI agent user id."""
+  agentUserId: BigInt!
+  """
+  Event type (sign_in, credential_created, credential_revoked, acl_updated, controller_granted, controller_revoked, spend_cap_updated, paused, resumed, sessions_ended).
+  """
+  eventType: String!
+  """Actor user id who triggered the event, if applicable."""
+  actorUserId: BigInt
+  """Associated app id, if applicable."""
+  appId: BigInt
+  """Associated agent credential id, if applicable."""
+  credentialId: BigInt
+  """Human-readable credential label at the time of the event."""
+  credentialLabel: String
+  """Two-letter territory code observed on sign-in, if applicable."""
+  territoryCode: String
+  """Optional JSON detail summary."""
+  detailJson: String
+  """When the event occurred."""
+  createdAt: DateTime!
+}
+
 """
 An AI agent account owned by a verified adult human ("user_agent") or an organization ("org_managed" with isAgent=true). Agents have no email, password, age or country and sign in headlessly for short-lived app tokens.
 """
@@ -2221,6 +3250,36 @@ type AgentAccount {
   Whether the agent is currently disabled (by its owner, its organization or a platform block).
   """
   disabled: Boolean!
+  """Optional player-facing description or notes for this agent."""
+  description: String
+  """Optional preferred model identifier for this agent."""
+  defaultModel: String
+  """
+  True when paused by its owner (halting /v1/model/* calls with AGENT_PAUSED without revoking credentials).
+  """
+  paused: Boolean!
+  """Active controller access mode (default OWNER_ONLY)."""
+  accessMode: AgentAccessMode!
+  """Optional app id scoping GROUP or FRIENDS controller mode."""
+  accessAppId: BigInt
+  """Optional CK group id when accessMode is GROUP."""
+  accessGroupId: BigInt
+  """Scopes granted to adult friends when accessMode is FRIENDS."""
+  friendsScopes: [String!]!
+  """Scopes granted to adult group members when accessMode is GROUP."""
+  groupScopes: [String!]!
+  """
+  Scopes granted to verified 18+ players when accessMode is PUBLIC_OPT_IN.
+  """
+  publicScopes: [String!]!
+  """
+  Optional per-agent UTC-day spend cap in micro-USD (1,000,000 = $1), or null.
+  """
+  dailySpendCapMicrousd: BigInt
+  """
+  Optional per-agent UTC-month spend cap in micro-USD (1,000,000 = $1), or null.
+  """
+  monthlySpendCapMicrousd: BigInt
   """When the agent account was created (ISO-8601)."""
   createdAt: DateTime!
 }
@@ -3941,357 +5000,6 @@ type AppBudget {
   updatedAt: DateTime!
 }
 
-type Checkout {
-  """Unique checkout id (BigInt as a decimal string)."""
-  checkoutId: BigInt!
-  """User who initiated the checkout (BigInt as a decimal string)."""
-  userId: BigInt!
-  """Payment processor handling this checkout."""
-  provider: PaymentProvider!
-  """
-  Why the checkout was created; determines the side effect applied on completion.
-  """
-  purpose: CheckoutPurpose!
-  """
-  Current lifecycle state, updated by webhook reconciliation (not by the redirect).
-  """
-  status: CheckoutStatus!
-  """
-  Charge amount in minor currency units (cents) of `currency`, as a BigInt decimal string; null when the purpose carries no amount.
-  """
-  amountCents: BigInt
-  """
-  ISO-4217 currency code for `amountCents`, lowercase (e.g. "usd"); null when no amount applies.
-  """
-  currency: String
-  """
-  Identifier of the session/order in the provider (e.g. Stripe Checkout Session id, PayPal Order id). `pending:<checkoutId>` until the provider has answered, and for a checkout the provider never opened.
-  """
-  externalId: String!
-  """
-  Provider-hosted URL to redirect the user to in order to complete payment.
-  """
-  externalUrl: String!
-  """
-  Target organization for the purpose (BigInt as a decimal string); null when not applicable.
-  """
-  orgId: BigInt
-  """
-  Target app for the purpose (BigInt as a decimal string); null when not applicable.
-  """
-  appId: BigInt
-  """
-  Access tier being purchased (BigInt as a decimal string); set for APP_ACCESS_PURCHASE, otherwise null.
-  """
-  tierId: BigInt
-  """
-  Why the checkout failed, when `status` is FAILED; null otherwise. A fixed sentence when the provider would not open the checkout or when the payment was not applied; the provider’s reason for the decline when it declined the payment.
-  """
-  error: String
-  """When the checkout was created (ISO-8601 UTC timestamp)."""
-  createdAt: DateTime!
-  """
-  When the checkout reached COMPLETED (ISO-8601 UTC timestamp); null until then.
-  """
-  completedAt: DateTime
-  """
-  When the provider session expires if still unpaid (ISO-8601 UTC timestamp); null if there is no expiry.
-  """
-  expiresAt: DateTime
-}
-
-"""External payment processor for a checkout."""
-enum PaymentProvider {
-  """
-  Stripe Checkout. Hosted card payment session; completion is confirmed via Stripe webhooks.
-  """
-  STRIPE
-  """
-  PayPal. Hosted approval flow; the approved order is captured via capturePaypalCheckout (which completes the checkout), with PayPal webhooks as backup reconciliation.
-  """
-  PAYPAL
-}
-
-"""
-Why the checkout exists. Drives which side effect runs on webhook completion: ORG_WALLET_TOPUP credits an org_wallet; PLAYER_WALLET_TOPUP credits the caller's player_wallet; APP_ACCESS_PURCHASE upserts app_user_access; DONATION inserts donations; PROPERTY_TOKENS credits property_tokens; SHARED_APP_SUBSCRIPTION activates a paid shared-environment app slot.
-"""
-enum CheckoutPurpose {
-  """
-  Add funds to an organization wallet. Requires orgId and amountCents, and the caller must hold the org "manage_billing" permission. Credits the org wallet on completion.
-  """
-  ORG_WALLET_TOPUP
-  """
-  Add funds to the caller's own player wallet, which pays for their mods past the monthly trial (see PlayerWallet). Requires amountCents only — any authenticated user may fund their own wallet; no org permission is involved. Credits the player wallet idempotently on completion.
-  """
-  PLAYER_WALLET_TOPUP
-  """
-  Purchase a user's access to an app at a given tier. Requires appId and tierId. Upserts app_user_access on completion.
-  """
-  APP_ACCESS_PURCHASE
-  """
-  Deprecated. Historically a one-off donation to an app. No longer purchasable and rejected at runtime by createCheckout.
-  """
-  DONATION @deprecated(reason: "No longer purchasable; use ORG_WALLET_TOPUP or APP_ACCESS_PURCHASE. Retained for historical checkouts.")
-  """
-  Deprecated. Historically a purchase of in-world property tokens. No longer purchasable and rejected at runtime by createCheckout.
-  """
-  PROPERTY_TOKENS @deprecated(reason: "No longer purchasable; use ORG_WALLET_TOPUP or APP_ACCESS_PURCHASE. Retained for historical checkouts.")
-  """
-  @deprecated Legacy recurring subscription for a paid shared app slot. No longer purchasable via createCheckout; retained for historical checkouts and webhook reconciliation.
-  """
-  SHARED_APP_SUBSCRIPTION @deprecated(reason: "Shared apps are billed for metered usage from the org wallet. Publish via publishAppToShared and top up with ORG_WALLET_TOPUP.")
-}
-
-"""
-Lifecycle state of a Checkout. Updated by webhook reconciliation, not by the redirect URL.
-"""
-enum CheckoutStatus {
-  """
-  Created and awaiting payment. Initial state right after createCheckout; the user has not finished paying yet.
-  """
-  PENDING
-  """
-  Payment succeeded and the purpose side effect was applied (e.g. wallet credited). Terminal success state.
-  """
-  COMPLETED
-  """
-  Payment attempt failed or was declined; see the checkout `error` field for details. Terminal failure state.
-  """
-  FAILED
-  """
-  The provider session expired before payment completed (see `expiresAt`). Terminal state.
-  """
-  EXPIRED
-  """
-  The user abandoned or canceled the checkout before completion. Terminal state.
-  """
-  CANCELED
-}
-
-"""
-Public platform discovery. Clients/SDKs read the shared Application API URL here to route apps deployed to the shared environment.
-"""
-type PlatformConfig {
-  """Shared Application API HTTP/GraphQL root for shared-environment apps."""
-  sharedApplicationApiUrl: String
-  """Shared Application API HTTP/GraphQL root for shared-environment apps."""
-  sharedGameApiUrl: String @deprecated(reason: "Use sharedApplicationApiUrl: the Game API is now the Application API. Removed on January 1, 2027.")
-  """Shared Application API WebSocket root (subscriptions / UDP proxy)."""
-  sharedApplicationApiWsUrl: String
-  """Shared Application API WebSocket root (subscriptions / UDP proxy)."""
-  sharedGameApiWsUrl: String @deprecated(reason: "Use sharedApplicationApiWsUrl: the Game API is now the Application API. Removed on January 1, 2027.")
-  """Free shared app slots an org gets before usage is wallet-billed."""
-  freeAppsPerOrg: Int!
-}
-
-"""
-@deprecated Legacy monthly app-slot subscription plan. New shared publishes use wallet usage billing.
-"""
-type SharedEnvPlan {
-  """Plan id (BigInt)."""
-  planId: BigInt!
-  """Stable machine-readable plan code."""
-  code: String!
-  """Human-readable plan name."""
-  name: String!
-  description: String
-  """Recurring price per billing interval, in cents."""
-  priceCents: BigInt!
-  """ISO-4217 currency for priceCents, e.g. 'USD'."""
-  currency: String!
-  """Billing cadence, e.g. 'month' or 'year'."""
-  billingInterval: String!
-  """Plan status, e.g. 'active' (offered) or 'archived'."""
-  status: String!
-}
-
-"""
-@deprecated Legacy paid shared-environment subscription for an app slot. Null when the app has none.
-"""
-type AppSharedSubscription {
-  """App id (BigInt)."""
-  appId: BigInt!
-  """Owning organization id (BigInt)."""
-  orgId: BigInt!
-  """Subscribed plan id (BigInt). Null when not on a paid plan."""
-  planId: BigInt
-  """Payment provider backing the subscription, e.g. 'stripe'."""
-  provider: String
-  """Subscription status, e.g. 'active', 'past_due', or 'canceled'."""
-  status: String!
-  """End of the current paid period (when access lapses if not renewed)."""
-  currentPeriodEnd: DateTime
-}
-
-"""
-The shared-environment runtime gate + current billing-window usage for an app.
-"""
-type AppRuntimeState {
-  """App id (BigInt)."""
-  appId: BigInt!
-  """Where the app runs (none / shared / dedicated)."""
-  deploymentTarget: AppDeploymentTarget!
-  """Current runtime gate decision (active / grace / denied / suspended)."""
-  runtimeStatus: AppRuntimeStatus!
-  """
-  insufficient_funds | spend_cap | subscription_lapsed | payment_method_required when not active. payment_method_required: the free-tier card requirement (freeTierCardRequirement) applies to the organization, and it has no saved card and no exemption. Historical rows may carry free_allowance, which the gate no longer produces.
-  """
-  runtimeDenialReason: String
-  """Owning org wallet balance, in cents."""
-  walletBalanceCents: BigInt!
-  """Spend so far in the current hour window, in cents."""
-  currentHourUsageCents: BigInt!
-  """Spend so far in the current day window, in cents."""
-  currentDayUsageCents: BigInt!
-  """
-  Per-app hourly spend cap in cents (set via setAppSpendCaps). Null = no cap.
-  """
-  hourlyLimitCents: BigInt
-  """
-  Per-app daily spend cap in cents (set via setAppSpendCaps). Null = no cap.
-  """
-  dailyLimitCents: BigInt
-  """Spend so far in the current calendar month (UTC), in cents."""
-  currentMonthUsageCents: BigInt!
-  """
-  Per-app monthly budget in cents (set via setAppBudget). Null = no budget. The app is refused with spend_cap once this month's spend reaches it.
-  """
-  monthlyLimitCents: BigInt
-}
-
-"""
-Where an app runs: none (draft), shared (the shared Application API), or dedicated (a provisioned environment).
-"""
-enum AppDeploymentTarget {
-  """Draft / unpublished: the app is not deployed to any runtime."""
-  NONE
-  """Runs on the multi-tenant shared Application API (publishAppToShared)."""
-  SHARED
-  """Runs on a dedicated, org-provisioned environment."""
-  DEDICATED
-}
-
-"""
-A shared app row in the org free-slot portfolio (free / reserved / paid credit).
-"""
-type FreeAppQuotaApp {
-  """App id (BigInt)."""
-  appId: BigInt!
-  """App display name."""
-  name: String!
-  """URL slug for the app."""
-  slug: String!
-  """
-  True when the app consumes a free org slot (shared, not archived, no active subscription, no reserved realtime capacity). Only a REALTIME (UDP) reservation releases a slot; a GraphQL operations reservation does not.
-  """
-  consumesFreeSlot: Boolean!
-  """
-  Reserved REALTIME (UDP) capacity in bytes/sec (0 when none). This is the dimension that decides free-slot consumption; a GraphQL operations reservation is separate and is not reported here. Same value as App.reservedUdpBytesPerSec.
-  """
-  reservedEgressBytesPerSec: BigInt!
-  """True when the app has an active legacy shared subscription."""
-  hasActiveSubscription: Boolean!
-  """
-  How this app is credited: 'free_slot', 'reserved', or 'paid_subscription'.
-  """
-  creditKind: String!
-}
-
-"""An org's free shared app slot quota usage."""
-type FreeAppQuota {
-  """Organization id (BigInt)."""
-  orgId: BigInt!
-  """Total free shared app slots granted to the org."""
-  quota: Int!
-  """Free slots currently in use."""
-  usedFree: Int!
-  """Apps on a paid subscription (do not consume free slots)."""
-  paidApps: Int!
-  """Apps with reserved throughput (premium; do not consume free slots)."""
-  reservedApps: Int!
-  """Free slots still available (quota − usedFree)."""
-  remainingFree: Int!
-  """Shared apps with free-slot / reserved / paid credit status."""
-  apps: [FreeAppQuotaApp!]!
-}
-
-"""
-Result of setAppReservedThroughput: updated app + reservation fee debited (0 when downgrading or unchanged).
-"""
-type SetAppReservedThroughputResult {
-  """App after the reservation change."""
-  app: App!
-  """
-  Cents debited from the org wallet for this change (prorated upgrade). 0 when clearing or lowering reservation.
-  """
-  chargedCents: BigInt!
-}
-
-"""
-Result of publishing an app to the shared environment. All paths publish immediately. Usage above the free allowances is billed from the organization wallet: each app has the rate card's monthly allowances until allowancePool.effectiveFrom, and from then the organization's apps share one allowance.
-"""
-type PublishAppResult {
-  appId: BigInt!
-  """
-  True when the app uses a free org app-slot (under the quota). A count only: it does not change what is free or billed (see orgFreeAppQuota).
-  """
-  free: Boolean!
-  """@deprecated Always null — subscriptions replaced by wallet billing."""
-  checkout: Checkout
-}
-
-"""Org off-session auto-billing configuration."""
-type OrgAutoBilling {
-  """Organization id (BigInt)."""
-  orgId: BigInt!
-  """Whether off-session auto-billing is enabled."""
-  enabled: Boolean!
-  """Max auto-billed per period in cents. Null = no limit."""
-  limitCents: BigInt
-  """Reset window for the per-period auto-billed total, e.g. 'month'."""
-  period: String!
-  """Amount already auto-billed in the current period, in cents."""
-  autoBilledThisPeriodCents: BigInt!
-  """Amount to top up the wallet by on each auto-recharge, in cents."""
-  rechargeAmountCents: BigInt!
-  """
-  Wallet balance at or below which an auto-recharge is triggered, in cents.
-  """
-  lowWaterThresholdCents: BigInt!
-  """True when a vaulted payment method exists to charge off-session."""
-  hasPaymentMethod: Boolean!
-  """Most recent auto-billing failure message, if any."""
-  lastError: String
-}
-
-"""A saved (vaulted) off-session payment method."""
-type SavedPaymentMethod {
-  """Payment method id (BigInt)."""
-  paymentMethodId: BigInt!
-  """Payment provider, e.g. 'stripe'."""
-  provider: String!
-  """Card brand, e.g. 'visa'. Null for non-card methods."""
-  brand: String
-  """Last 4 digits of the card, if applicable."""
-  last4: String
-  """True when this is the org default method charged off-session."""
-  isDefault: Boolean!
-  """Method status, e.g. 'active' or 'expired'."""
-  status: String!
-}
-
-"""
-Stripe SetupIntent handle the browser uses to vault a card for auto-billing.
-"""
-type PaymentMethodSetup {
-  """Provider customer id (e.g. Stripe customer) the card is vaulted under."""
-  externalCustomerId: String!
-  """SetupIntent client secret the browser confirms to vault the card."""
-  clientSecret: String
-  """Provider publishable key for the browser SDK."""
-  publishableKey: String
-}
-
 """
 One band of a graduated price. On a VOLUME schedule each unit of the period's running total is priced at the band its position falls in; on a RATE schedule each minute of one connection's data out is split at the edges, so the part below the first edge is priced at the first band, the part between the first and second edges at the second, and so on. Either way the price of the next unit never rises, and the free allowance fills the first band first.
 """
@@ -4878,118 +5586,6 @@ type FreeTierCheckResult {
   failed: Int!
 }
 
-"""
-A single inbound payment-provider webhook event from the reconciliation audit log.
-"""
-type PaymentEventRecord {
-  """Unique payment-event id (BigInt as a decimal string)."""
-  eventId: BigInt!
-  """Provider that delivered this webhook event."""
-  provider: PaymentProvider!
-  """
-  Provider-assigned event id, unique per provider; used to make webhook handling idempotent.
-  """
-  externalEventId: String!
-  """
-  Provider event type string (e.g. "checkout.session.completed" for Stripe).
-  """
-  eventType: String!
-  """
-  Checkout this event was matched to (BigInt as a decimal string); null if it could not be matched.
-  """
-  checkoutId: BigInt
-  """
-  When the event was successfully processed (ISO-8601 UTC timestamp); null if not yet processed.
-  """
-  processedAt: DateTime
-  """Error message if processing this event failed; null on success."""
-  error: String
-  """When the event was received (ISO-8601 UTC timestamp)."""
-  createdAt: DateTime!
-}
-
-"""
-A page of payment webhook events with offset/limit pagination metadata.
-"""
-type PaymentEventsPage {
-  """The webhook events on this page, ordered newest first."""
-  items: [PaymentEventRecord!]!
-  """
-  Offset/limit pagination metadata (totalCount, limit, offset) for this result set.
-  """
-  pageInfo: PageInfo!
-}
-
-"""A page of checkouts with offset/limit pagination metadata."""
-type CheckoutsPage {
-  """The checkouts on this page, ordered newest first."""
-  items: [Checkout!]!
-  """
-  Offset/limit pagination metadata (totalCount, limit, offset) for this result set.
-  """
-  pageInfo: PageInfo!
-}
-
-"""An edge in a Checkout connection."""
-type CheckoutEdge {
-  """Opaque cursor for this edge."""
-  cursor: String!
-  """The node at the end of this edge."""
-  node: Checkout!
-}
-
-"""
-A Relay cursor connection over Checkout records. Page with first/after; pass pageInfo.endCursor back as after for the next page.
-"""
-type CheckoutsConnection {
-  """Edges on this page."""
-  edges: [CheckoutEdge!]!
-  """Pagination metadata."""
-  pageInfo: ConnectionPageInfo!
-  """
-  Total matching records across all pages, when known (null for sources that do not compute a total).
-  """
-  totalCount: Int
-}
-
-"""An edge in a PaymentEventRecord connection."""
-type PaymentEventRecordEdge {
-  """Opaque cursor for this edge."""
-  cursor: String!
-  """The node at the end of this edge."""
-  node: PaymentEventRecord!
-}
-
-"""
-A Relay cursor connection over PaymentEventRecord rows. Page with first/after; pass pageInfo.endCursor back as after for the next page.
-"""
-type PaymentEventsConnection {
-  """Edges on this page."""
-  edges: [PaymentEventRecordEdge!]!
-  """Pagination metadata."""
-  pageInfo: ConnectionPageInfo!
-  """
-  Total matching records across all pages, when known (null for sources that do not compute a total).
-  """
-  totalCount: Int
-}
-
-"""
-The smallest wallet top-ups createCheckout accepts, and the smallest auto-recharge amounts. A smaller amount is refused with TOP_UP_BELOW_MINIMUM.
-"""
-type WalletTopUpMinimums {
-  """
-  An organization wallet (ORG_WALLET_TOPUP, setAutoBilling), in USD cents.
-  """
-  orgWalletCents: BigInt!
-  """
-  A player wallet (PLAYER_WALLET_TOPUP, setPlayerAutoBilling), in USD cents.
-  """
-  playerWalletCents: BigInt!
-  """The currency both are in: usd."""
-  currency: String!
-}
-
 """Operator only. The Twenty sync's state in this environment."""
 type CrmSyncStatus {
   mode: CrmSyncMode!
@@ -5416,184 +6012,6 @@ type ServiceQuota {
   createdAt: DateTime!
   """When the rule was last updated (ISO-8601 UTC timestamp)."""
   updatedAt: DateTime!
-}
-
-"""
-The caller's player wallet: one platform-scoped balance, across every org and app they play in, that pays for the player's mods past their monthly trial (250,000 compute units a month in each app, or one trial across an organization's apps from playerTrialPool.perOrganizationFrom) and for any Agentic Studio model requests charged to them. Out-of-band from org wallets — player usage never touches an org's money.
-"""
-type PlayerWallet {
-  """Wallet id."""
-  walletId: BigInt!
-  """The owning player user id."""
-  userId: BigInt!
-  """
-  Current balance in MICRO-USD (1 USD = 1,000,000). The unit of account since 2026-09-11; nothing is rounded. May go negative when accrued usage settles against an empty wallet.
-  """
-  balanceMicrousd: BigInt!
-  """
-  Micro-USD held against in-flight request-priced usage (a model turn reserves its worst case before it runs). Spendable = balanceMicrousd - holdsMicrousd.
-  """
-  holdsMicrousd: BigInt!
-  """DEPRECATED. balanceMicrousd / 10,000 truncated toward zero."""
-  balanceCents: BigInt! @deprecated(reason: "Derived from balanceMicrousd (truncated toward zero). Read balanceMicrousd.")
-  """ISO currency code (lowercase)."""
-  currency: String!
-  """Wallet creation time."""
-  createdAt: DateTime!
-}
-
-"""
-One player-wallet ledger entry: top-ups, usage debits, auto-recharges, refunds, purchases, payouts and adjustments. A usage debit carries the app and charges what one dimension's running total for its period now costs beyond what was already charged, the app's markup included, so a period can bring several debits as its usage arrives; its description names the dimension and the period.
-"""
-type PlayerWalletTransaction {
-  """Transaction id."""
-  transactionId: BigInt!
-  """The wallet."""
-  walletId: BigInt!
-  """The owning player user id."""
-  userId: BigInt!
-  """Signed amount in micro-USD (debits negative). Exact."""
-  amountMicrousd: BigInt!
-  """Balance in micro-USD after this entry."""
-  balanceAfterMicrousd: BigInt!
-  """DEPRECATED. amountMicrousd / 10,000 truncated toward zero."""
-  amountCents: BigInt! @deprecated(reason: "Derived from amountMicrousd (truncated toward zero). Read amountMicrousd.")
-  """DEPRECATED. balanceAfterMicrousd / 10,000 truncated toward zero."""
-  balanceAfter: BigInt! @deprecated(reason: "Derived from balanceAfterMicrousd. Read balanceAfterMicrousd.")
-  """
-  What produced this entry. The complete set of values this API writes: "topup" (credit from a completed checkout, positive), "auto_recharge" (off-session automatic recharge, positive), "payout_credit" (marketplace seller payout, positive), "refund" (marketplace refund returned to the buyer, positive), "usage_debit" (metered player usage in one app: the increase in what one dimension's period total costs since the last debit for it, markup included, negative), "purchase" (marketplace purchase, negative), "adjustment" (operator or dispute-clawback correction, signed).
-  """
-  transactionType: String!
-  """Human description."""
-  description: String
-  """
-  External reference: the checkout or PaymentIntent id of a top-up, or for a usage debit the ledger charge it settles ("charge:<chargeId>:<n>", the n-th debit of that charge).
-  """
-  referenceId: String
-  """The app a usage debit covers; null for wallet-level entries."""
-  appId: BigInt
-  """Entry time."""
-  createdAt: DateTime!
-}
-
-"""
-A player's self-set spend cap (06 §2a): a daily/monthly ceiling globally or per app. The effective runtime limit is min(developer policy, self-cap, wallet balance); hitting a cap pauses that player's mods with PLAYER_SPEND_CAP, never their play.
-"""
-type PlayerSpendCap {
-  """The owning player user id."""
-  userId: BigInt!
-  """Cap scope: 'global' or 'app'."""
-  scope: String!
-  """The app id for app scope; null for global."""
-  scopeRef: BigInt
-  """Daily ceiling in cents; null = no daily cap."""
-  dailyLimitCents: BigInt
-  """Calendar-month ceiling in cents; null = no monthly cap."""
-  monthlyLimitCents: BigInt
-  """Spend counted against the daily cap so far today."""
-  currentDayUsageCents: BigInt!
-  """Spend counted against the monthly cap so far this month."""
-  currentMonthUsageCents: BigInt!
-}
-
-"""
-A pending player card-vault (P4b): the Stripe SetupIntent the browser confirms to save a card off-session, enabling wallet auto-recharge and rent auto-renew. On success a setup_intent.succeeded webhook persists the card.
-"""
-type PlayerCardSetup {
-  """Stripe SetupIntent client secret the browser confirms."""
-  clientSecret: String
-  """Stripe publishable key the browser needs to confirm the card."""
-  publishableKey: String
-  """The Stripe customer id the card is attached to."""
-  externalCustomerId: String!
-}
-
-"""
-Off-session auto-recharge settings for the player wallet (the org auto-billing twin): when enabled with a vaulted card, the player gate tops the wallet up before denying for insufficient funds.
-"""
-type PlayerAutoBilling {
-  """The owning player user id."""
-  userId: BigInt!
-  """Whether auto-recharge is enabled."""
-  enabled: Boolean!
-  """Per-period auto-recharge ceiling in cents; null = no limit."""
-  limitCents: BigInt
-  """Amount auto-billed so far this period."""
-  autoBilledThisPeriodCents: BigInt!
-  """Amount charged per auto-recharge."""
-  rechargeAmountCents: BigInt!
-  """Balance threshold that triggers a recharge."""
-  lowWaterThresholdCents: BigInt!
-  """Whether an active vaulted card is attached."""
-  hasPaymentMethod: Boolean!
-  """Last auto-recharge failure, if any."""
-  lastError: String
-}
-
-"""
-One player usage charge from the hourly cents-era billing: a (player, app, closed clock hour) row. The lossless ledger, on by default, replaced that billing and writes no rows here, so the list ends where the ledger took over; usage since is in playerWalletTransactions as "usage_debit" entries. amountCents = platformCents + markupCents: what the platform charged and what the studio added.
-"""
-type PlayerUsageCharge {
-  """Charge id."""
-  chargeId: BigInt!
-  """The owning player user id."""
-  userId: BigInt!
-  """The app the usage ran in."""
-  appId: BigInt!
-  """Billed hour start (inclusive)."""
-  periodStart: DateTime!
-  """Billed hour end (exclusive)."""
-  periodEnd: DateTime!
-  """Total debited cents."""
-  amountCents: BigInt!
-  """Platform component (base rate card)."""
-  platformCents: BigInt!
-  """Studio markup component (the app's player_rate_markup_bps)."""
-  markupCents: BigInt!
-  """ISO currency code."""
-  currency: String!
-  """JSON per-metric usage/billing snapshot for the hour."""
-  usageSnapshotJson: String!
-  """When the charge posted."""
-  createdAt: DateTime!
-}
-
-"""
-The caller's per-app player runtime gate state (the app runtime_status twin, player-scoped): 'active', 'grace', or 'denied' with a typed reason. Non-active pauses the player's grid compute only — an unfunded wallet stops your mods, not your game.
-"""
-type PlayerRuntimeState {
-  """The player user id."""
-  userId: BigInt!
-  """The app."""
-  appId: BigInt!
-  """'active', 'grace', or 'denied'."""
-  status: String!
-  """PLAYER_WALLET_EMPTY or PLAYER_SPEND_CAP when not active."""
-  reason: String
-  """Last gate evaluation that changed state."""
-  updatedAt: DateTime!
-}
-
-"""
-Per-player usage row for studio diagnostics (top spenders / quota utilization): one (player, app) aggregate over a window.
-"""
-type AppPlayerUsageRow {
-  """The player (grid owner)."""
-  userId: BigInt!
-  """Player compute units used."""
-  computeUnits: BigInt!
-  """
-  Legacy: the removed engines' player automation units. Always 0 for usage since the legacy engines were removed; kept for the API shape until the migration.
-  """
-  automationUnits: BigInt!
-  """
-  Legacy: compile submissions of the removed player-compute engine (mod builds are not counted). Always 0 for usage since the legacy engines were removed; kept for the API shape until the migration.
-  """
-  compileCount: Int!
-  """Micro-USD charged to the player for this app in the window (exact)."""
-  chargedMicrousd: BigInt!
-  """DEPRECATED. chargedMicrousd / 10,000 truncated toward zero."""
-  chargedCents: BigInt! @deprecated(reason: "Derived from chargedMicrousd (truncated). Read chargedMicrousd.")
 }
 
 """
@@ -9686,6 +10104,298 @@ type Query {
     agentUserId: BigInt!
   ): [AgentCredential!]!
   """
+  Owner onboarding readiness checklist for AI agents: 18+ status, confirmed email, accepted Player Terms, player wallet balance, today’s aggregate agent spend, and per-app provider consent status. Session-only.
+  """
+  myAgentReadiness(
+    """
+    Optional list of app ids (up to 32) whose model provider consent status should be returned.
+    """
+    appIds: [BigInt!]
+  ): AgentOwnerReadiness!
+  """
+  Searchable list of live apps that admit external person-owned AI agents (allowExternalAgents=true) visible to the signed-in owner, for Studio’s credential App Picker. Session-only.
+  """
+  externalAgentApps(
+    """
+    Optional search string matching app name, slug, org name, or numeric app id.
+    """
+    query: String
+    """Maximum number of apps to return (1-50, default 30)."""
+    limit: Int = 30
+  ): [ExternalAgentAppOption!]!
+  """
+  List active billable models allowed by platform policy (or narrowed to one app’s policy) so owners can choose an AI agent’s defaultModel in Studio. Session-only.
+  """
+  availableAgentModels(
+    """Optional app id to intersect with that app’s model allowlist."""
+    appId: BigInt
+  ): [AvailableAgentModelOption!]!
+  """
+  List explicit ALLOWLIST controller entries configured by the owner for one AI agent. Session-only, owner-only.
+  """
+  agentControllers(
+    """Target AI agent user id."""
+    agentUserId: BigInt!
+  ): [AgentControllerGrant!]!
+  """
+  List AI agents owned by other players that the signed-in verified adult user has been explicitly granted access to control. Session-only.
+  """
+  myControlledAgents: [ControlledAgentSummary!]!
+  """
+  AGENT APP TOKEN ONLY. Returns the candidate controller ACL policy (owner, pause state, accessMode, and age-unfiltered candidate controllers and scopes) for the authenticated AI agent in its app token’s app. Entries are NOT age-verified (preventing age oracles); authoritative 18+ minor safety is enforced on sendAgentCommand and must be enforced by any authoritative game server handling in-world commands.
+  """
+  myControllerPolicy(
+    """
+    Optional app id (must match the calling app token’s app_id when supplied).
+    """
+    appId: BigInt
+  ): AgentControllerPolicy!
+  """
+  List recent remote control commands and execution outcomes for an AI agent. Callable by the owner or a delegated adult controller holding read:status. Session-only.
+  """
+  agentCommands(
+    """Target AI agent user id."""
+    agentUserId: BigInt!
+    """Maximum number of commands to return (1-100, default 30)."""
+    limit: Int = 30
+    """Optional command status filter."""
+    status: AgentCommandStatus
+    """
+    Optional app id filter (required when caller holds only an app-scoped controller grant).
+    """
+    appId: BigInt
+  ): [AgentCommandRecord!]!
+  """
+  Read the latest live heartbeat status and saved waypoints for an AI agent (online=true when heartbeat is <= 60s old). Callable by owner or controller with read:status. Session-only.
+  """
+  agentLiveStatus(
+    """Target AI agent user id."""
+    agentUserId: BigInt!
+    """Optional app id filter."""
+    appId: BigInt
+  ): [AgentLiveStatus!]!
+  """
+  Owner-session per-agent cost tracking: model inference spend, request/token breakdown by model, platform compute charges, active daily/monthly caps, and recent model requests. Session-only, owner-only.
+  """
+  myAgentUsage(
+    """Target AI agent user id."""
+    agentUserId: BigInt!
+    """Optional app id filter (omit for all apps)."""
+    appId: BigInt
+    """Window in UTC days (1 = Today, 7 = 7d, 30 = 30d)."""
+    windowDays: Int = 1
+    """Maximum number of recent model requests to return (1-100, default 30)."""
+    recentLimit: Int = 30
+  ): AgentUsageSummary!
+  """
+  Chronological activity audit timeline for one AI agent (sign-ins with app/territory/credential label, credential mint/revoke, ACL updates, pause/resume, and spend-cap changes). Session-only, owner-only.
+  """
+  agentAuditEvents(
+    """Target AI agent user id."""
+    agentUserId: BigInt!
+    """Maximum number of audit events to return (1-100, default 50)."""
+    limit: Int = 50
+  ): [AgentAuditEvent!]!
+  """
+  The caller's player wallet, created empty on first access (never null). Platform-scoped: one wallet, across every org and app, pays for the player's mods past their monthly trial and any Agentic Studio model requests charged to them; org billing never touches it. Fund it via createCheckout purpose PLAYER_WALLET_TOPUP.
+  """
+  playerWalletBalance: PlayerWallet!
+  """
+  The caller's player-wallet ledger, newest first: top-ups, usage debits (per app, the app's markup included), auto-recharges, refunds, purchases, payouts and adjustments. Each usage debit names its dimension and period, and an over-charge credited back appears as an adjustment.
+  """
+  playerWalletTransactions(
+    """Max entries (default 50, max 200)."""
+    limit: Int
+    """Entries to skip (pagination)."""
+    offset: Int
+  ): [PlayerWalletTransaction!]!
+  """
+  The caller's hourly player-usage charges from the cents-era billing, newest first, optionally filtered by app. Nothing has been added since the lossless ledger took over; current usage charges are the "usage_debit" entries in playerWalletTransactions.
+  """
+  playerUsageCharges(
+    """Optional: only charges for this app."""
+    appId: BigInt
+    """
+    Maximum number of charges to return, 1 to 200 (a value outside is clamped). Defaults to 50 when omitted.
+    """
+    limit: Int
+  ): [PlayerUsageCharge!]! @deprecated(reason: "Reads the hourly cents-era charge rows, which the lossless ledger does not write. Read playerWalletTransactions: each \"usage_debit\" entry is one charge, per app, markup included.")
+  """
+  The caller's self-set spend caps (global and per-app) with running counters. The effective runtime limit is min(developer policy, self-cap, wallet balance).
+  """
+  playerSpendCaps: [PlayerSpendCap!]!
+  """
+  The caller's player-wallet auto-recharge settings (off-session card top-up before the player gate denies for funds).
+  """
+  playerAutoBilling: PlayerAutoBilling!
+  """
+  The caller's per-app player runtime gate states. Only apps where the gate has ever acted appear; absence means active. 'denied' with PLAYER_WALLET_EMPTY or PLAYER_SPEND_CAP pauses that player's grid compute only — play is never touched.
+  """
+  playerRuntimeStates: [PlayerRuntimeState!]!
+  """
+  The app's player rate-card markup in basis points on the platform base price (06 §4): the studio's usage-revenue stream, shown to players as a separate spend-history component. 0 = no markup (the BWF posture). Requires 'view_billing'.
+  """
+  playerRateMarkup(
+    """App whose markup to read."""
+    appId: BigInt!
+  ): Int! @requiresPermission(scope: "app", permission: "view_billing", scopeArg: "appId")
+  """
+  Per-player usage aggregate for an app over a trailing window (top spenders / quota utilization): the compute units each player's mods used, and what the player was charged for this app. automationUnits and compileCount are legacy and always 0 for usage since the legacy engines were removed. Requires 'view_compute_diagnostics'.
+  """
+  appPlayerUsage(
+    """App whose player usage to aggregate."""
+    appId: BigInt!
+    """Trailing window in hours (default 24, max 744)."""
+    hours: Int
+  ): [AppPlayerUsageRow!]! @requiresPermission(scope: "app", permission: "view_compute_diagnostics", scopeArg: "appId")
+  """
+  DEPRECATED (cents, truncated): read appPlayerMarkupAccruedMicrousd. Total player rate-card markup credited to this app's org wallet, in cents. Requires 'view_billing'.
+  """
+  appPlayerMarkupAccrued(
+    """App whose accrued markup to total."""
+    appId: BigInt!
+  ): BigInt! @requiresPermission(scope: "app", permission: "view_billing", scopeArg: "appId") @deprecated(reason: "Cents truncate; appPlayerMarkupAccruedMicrousd carries the exact amount.")
+  """
+  Total player rate-card markup credited to this app's org wallet (`markup_payout` rows, mirrored as CREDIT events on the ledger), in micro-USD, exact. Cents-era accruals from before the ledger are included. Requires 'view_billing'.
+  """
+  appPlayerMarkupAccruedMicrousd(
+    """App whose credited markup to total."""
+    appId: BigInt!
+  ): BigInt! @requiresPermission(scope: "app", permission: "view_billing", scopeArg: "appId")
+  """
+  Lists the authenticated caller's own checkouts (newest first), across every org and app. Use this for a self-service payment history; use `checkouts` for the cross-tenant super-admin view. Requires an authenticated user.
+  """
+  myCheckouts(
+    """
+    Maximum number of checkouts to return. Default 50; clamped to the range 1-200.
+    """
+    limit: Int = 50 @deprecated(reason: "Use myCheckoutsConnection(first:, after:) instead. See /overview/pagination.")
+    """
+    Number of checkouts to skip for offset/limit pagination. Default 0; negative values are treated as 0.
+    """
+    offset: Int = 0 @deprecated(reason: "Use myCheckoutsConnection(first:, after:) instead. See /overview/pagination.")
+  ): CheckoutsPage!
+  """
+  Lists the authenticated caller's own checkouts (newest first), across every org and app. Use this for a self-service payment history; use `checkoutsConnection` for the cross-tenant super-admin view. Requires an authenticated user. Relay cursor connection; prefer this over the offset-based myCheckouts.
+  """
+  myCheckoutsConnection(
+    """
+    Return the first N edges after `after`. Default 50; clamped to 1..200, so 0 returns one edge.
+    """
+    first: Int
+    """
+    Opaque cursor: return edges after this one. Pass a previous page's `pageInfo.endCursor`. Omit for the first page.
+    """
+    after: String
+  ): CheckoutsConnection!
+  """
+  Cross-tenant payments audit across all users, orgs, and apps (newest first), with optional filtering. Restricted to super admins; requests from non-super-admins are rejected. For a caller's own history use `myCheckouts` instead.
+  """
+  checkouts(
+    """
+    Optional filters (provider, purpose, status, userId, orgId, appId), AND-combined. Omit to return all checkouts.
+    """
+    filter: CheckoutFilterInput
+    """
+    Maximum number of checkouts to return. Default 50; clamped to the range 1-200.
+    """
+    limit: Int = 50 @deprecated(reason: "Use checkoutsConnection(first:, after:) instead. See /overview/pagination.")
+    """
+    Number of checkouts to skip for offset/limit pagination. Default 0; negative values are treated as 0.
+    """
+    offset: Int = 0 @deprecated(reason: "Use checkoutsConnection(first:, after:) instead. See /overview/pagination.")
+  ): CheckoutsPage! @requiresPermission(scope: "super_admin", permission: "is_super_admin")
+  """
+  Cross-tenant payments audit across all users, orgs, and apps (newest first), with optional filtering. Restricted to super admins; requests from non-super-admins are rejected. For a caller's own history use `myCheckoutsConnection` instead. Relay cursor connection; prefer this over the offset-based checkouts.
+  """
+  checkoutsConnection(
+    """
+    Return the first N edges after `after`. Default 50; clamped to 1..200, so 0 returns one edge.
+    """
+    first: Int
+    """
+    Opaque cursor: return edges after this one. Pass a previous page's `pageInfo.endCursor`. Omit for the first page.
+    """
+    after: String
+    """
+    Optional filters (provider, purpose, status, userId, orgId, appId), AND-combined. Omit to return all checkouts.
+    """
+    filter: CheckoutFilterInput
+  ): CheckoutsConnection! @requiresPermission(scope: "super_admin", permission: "is_super_admin")
+  """
+  Audit log of inbound payment-provider webhook events (used for idempotent reconciliation of checkouts), newest first. Restricted to super admins; requests from non-super-admins are rejected.
+  """
+  paymentEvents(
+    """
+    Maximum number of events to return. Default 50; clamped to the range 1-200.
+    """
+    limit: Int = 50 @deprecated(reason: "Use paymentEventsConnection(first:, after:) instead. See /overview/pagination.")
+    """
+    Number of events to skip for offset/limit pagination. Default 0; negative values are treated as 0.
+    """
+    offset: Int = 0 @deprecated(reason: "Use paymentEventsConnection(first:, after:) instead. See /overview/pagination.")
+  ): PaymentEventsPage! @requiresPermission(scope: "super_admin", permission: "is_super_admin")
+  """
+  Audit log of inbound payment-provider webhook events (used for idempotent reconciliation of checkouts), newest first. Restricted to super admins; requests from non-super-admins are rejected. Relay cursor connection; prefer this over the offset-based paymentEvents.
+  """
+  paymentEventsConnection(
+    """
+    Return the first N edges after `after`. Default 50; clamped to 1..200, so 0 returns one edge.
+    """
+    first: Int
+    """
+    Opaque cursor: return edges after this one. Pass a previous page's `pageInfo.endCursor`. Omit for the first page.
+    """
+    after: String
+  ): PaymentEventsConnection! @requiresPermission(scope: "super_admin", permission: "is_super_admin")
+  """
+  The smallest wallet top-ups and auto-recharge amounts this tier accepts, for a top-up form in Studio or a game. Public.
+  """
+  walletTopUpMinimums: WalletTopUpMinimums!
+  """
+  Public platform discovery. Returns the shared Application API URL clients use for shared-environment apps (served by the platform shared environment). No auth required.
+  """
+  platformConfig: PlatformConfig!
+  """
+  @deprecated Legacy monthly app-slot subscription catalog. New shared publishes use wallet usage billing only.
+  """
+  sharedEnvPlans: [SharedEnvPlan!]!
+  """
+  An org's free shared-app slot quota and how much of it is used. The slots are a count only: they never change what is free or billed, and apps beyond the quota still publish. Caller must be a member of the org.
+  """
+  orgFreeAppQuota(
+    """Organization id (BigInt) to read the free quota for."""
+    orgId: BigInt!
+  ): FreeAppQuota! @deprecated(reason: "Free app slots are retired. From allowancePool.effectiveFrom an organization's apps share one free allowance a month; read orgUsageProjection.allowancePools. Before then each app has its own allowance whatever its slot.")
+  """
+  An app's paid shared-environment subscription, or null when it has none (e.g. unpublished or on the free quota). Caller must be a member of the app's org.
+  """
+  appSharedSubscription(
+    """App id (BigInt) to look up the subscription for."""
+    appId: BigInt!
+  ): AppSharedSubscription
+  """
+  Shared-environment runtime gate decision plus current hour/day billing-window usage for an app. Read this to learn why an app is not running (runtimeDenialReason). Caller must be a member of the app's org.
+  """
+  appRuntimeState(
+    """App id (BigInt) to evaluate the runtime gate for."""
+    appId: BigInt!
+  ): AppRuntimeState!
+  """
+  An org's off-session auto-billing configuration (enabled flag, recharge amount, low-water threshold, per-period cap, and last error). Requires the 'view_billing' org permission.
+  """
+  orgAutoBilling(
+    """Organization id (BigInt) to read auto-billing config for."""
+    orgId: BigInt!
+  ): OrgAutoBilling!
+  """
+  Lists the org's saved (vaulted) off-session payment methods. Returns metadata only (brand/last4/status), never card numbers. Requires the 'view_billing' org permission.
+  """
+  orgPaymentMethods(
+    """Organization id (BigInt) to list payment methods for."""
+    orgId: BigInt!
+  ): [SavedPaymentMethod!]!
+  """
   The organization's open fleet sessions: each with its id, its app, the org token that opened it, when it was opened and last refreshed, and when it expires. Oldest first within an app. For a game server fleet that wants to see, and end, the sessions its stopped servers left: a server that is killed does not close its session, which then counts toward maxFleetSessions until it expires. A session whose refreshedAt is older than your servers' refresh interval belongs to a server that has gone; end it with closeFleetSession. An org token with fleet:session (its own organization; its app list, if it has one, limits what it sees), or an admin of the organization with manage_players, or a Crowded Kingdoms operator. No answer carries a session's token.
   """
   fleetSessions(
@@ -10394,139 +11104,6 @@ type Query {
     orgId: BigInt!
   ): OrgProjectProfile! @requiresPermission(scope: "org", permission: "view_billing", scopeArg: "orgId")
   """
-  Public platform discovery. Returns the shared Application API URL clients use for shared-environment apps (served by the platform shared environment). No auth required.
-  """
-  platformConfig: PlatformConfig!
-  """
-  @deprecated Legacy monthly app-slot subscription catalog. New shared publishes use wallet usage billing only.
-  """
-  sharedEnvPlans: [SharedEnvPlan!]!
-  """
-  An org's free shared-app slot quota and how much of it is used. The slots are a count only: they never change what is free or billed, and apps beyond the quota still publish. Caller must be a member of the org.
-  """
-  orgFreeAppQuota(
-    """Organization id (BigInt) to read the free quota for."""
-    orgId: BigInt!
-  ): FreeAppQuota! @deprecated(reason: "Free app slots are retired. From allowancePool.effectiveFrom an organization's apps share one free allowance a month; read orgUsageProjection.allowancePools. Before then each app has its own allowance whatever its slot.")
-  """
-  An app's paid shared-environment subscription, or null when it has none (e.g. unpublished or on the free quota). Caller must be a member of the app's org.
-  """
-  appSharedSubscription(
-    """App id (BigInt) to look up the subscription for."""
-    appId: BigInt!
-  ): AppSharedSubscription
-  """
-  Shared-environment runtime gate decision plus current hour/day billing-window usage for an app. Read this to learn why an app is not running (runtimeDenialReason). Caller must be a member of the app's org.
-  """
-  appRuntimeState(
-    """App id (BigInt) to evaluate the runtime gate for."""
-    appId: BigInt!
-  ): AppRuntimeState!
-  """
-  An org's off-session auto-billing configuration (enabled flag, recharge amount, low-water threshold, per-period cap, and last error). Requires the 'view_billing' org permission.
-  """
-  orgAutoBilling(
-    """Organization id (BigInt) to read auto-billing config for."""
-    orgId: BigInt!
-  ): OrgAutoBilling!
-  """
-  Lists the org's saved (vaulted) off-session payment methods. Returns metadata only (brand/last4/status), never card numbers. Requires the 'view_billing' org permission.
-  """
-  orgPaymentMethods(
-    """Organization id (BigInt) to list payment methods for."""
-    orgId: BigInt!
-  ): [SavedPaymentMethod!]!
-  """
-  Lists the authenticated caller's own checkouts (newest first), across every org and app. Use this for a self-service payment history; use `checkouts` for the cross-tenant super-admin view. Requires an authenticated user.
-  """
-  myCheckouts(
-    """
-    Maximum number of checkouts to return. Default 50; clamped to the range 1-200.
-    """
-    limit: Int = 50 @deprecated(reason: "Use myCheckoutsConnection(first:, after:) instead. See /overview/pagination.")
-    """
-    Number of checkouts to skip for offset/limit pagination. Default 0; negative values are treated as 0.
-    """
-    offset: Int = 0 @deprecated(reason: "Use myCheckoutsConnection(first:, after:) instead. See /overview/pagination.")
-  ): CheckoutsPage!
-  """
-  Lists the authenticated caller's own checkouts (newest first), across every org and app. Use this for a self-service payment history; use `checkoutsConnection` for the cross-tenant super-admin view. Requires an authenticated user. Relay cursor connection; prefer this over the offset-based myCheckouts.
-  """
-  myCheckoutsConnection(
-    """
-    Return the first N edges after `after`. Default 50; clamped to 1..200, so 0 returns one edge.
-    """
-    first: Int
-    """
-    Opaque cursor: return edges after this one. Pass a previous page's `pageInfo.endCursor`. Omit for the first page.
-    """
-    after: String
-  ): CheckoutsConnection!
-  """
-  Cross-tenant payments audit across all users, orgs, and apps (newest first), with optional filtering. Restricted to super admins; requests from non-super-admins are rejected. For a caller's own history use `myCheckouts` instead.
-  """
-  checkouts(
-    """
-    Optional filters (provider, purpose, status, userId, orgId, appId), AND-combined. Omit to return all checkouts.
-    """
-    filter: CheckoutFilterInput
-    """
-    Maximum number of checkouts to return. Default 50; clamped to the range 1-200.
-    """
-    limit: Int = 50 @deprecated(reason: "Use checkoutsConnection(first:, after:) instead. See /overview/pagination.")
-    """
-    Number of checkouts to skip for offset/limit pagination. Default 0; negative values are treated as 0.
-    """
-    offset: Int = 0 @deprecated(reason: "Use checkoutsConnection(first:, after:) instead. See /overview/pagination.")
-  ): CheckoutsPage! @requiresPermission(scope: "super_admin", permission: "is_super_admin")
-  """
-  Cross-tenant payments audit across all users, orgs, and apps (newest first), with optional filtering. Restricted to super admins; requests from non-super-admins are rejected. For a caller's own history use `myCheckoutsConnection` instead. Relay cursor connection; prefer this over the offset-based checkouts.
-  """
-  checkoutsConnection(
-    """
-    Return the first N edges after `after`. Default 50; clamped to 1..200, so 0 returns one edge.
-    """
-    first: Int
-    """
-    Opaque cursor: return edges after this one. Pass a previous page's `pageInfo.endCursor`. Omit for the first page.
-    """
-    after: String
-    """
-    Optional filters (provider, purpose, status, userId, orgId, appId), AND-combined. Omit to return all checkouts.
-    """
-    filter: CheckoutFilterInput
-  ): CheckoutsConnection! @requiresPermission(scope: "super_admin", permission: "is_super_admin")
-  """
-  Audit log of inbound payment-provider webhook events (used for idempotent reconciliation of checkouts), newest first. Restricted to super admins; requests from non-super-admins are rejected.
-  """
-  paymentEvents(
-    """
-    Maximum number of events to return. Default 50; clamped to the range 1-200.
-    """
-    limit: Int = 50 @deprecated(reason: "Use paymentEventsConnection(first:, after:) instead. See /overview/pagination.")
-    """
-    Number of events to skip for offset/limit pagination. Default 0; negative values are treated as 0.
-    """
-    offset: Int = 0 @deprecated(reason: "Use paymentEventsConnection(first:, after:) instead. See /overview/pagination.")
-  ): PaymentEventsPage! @requiresPermission(scope: "super_admin", permission: "is_super_admin")
-  """
-  Audit log of inbound payment-provider webhook events (used for idempotent reconciliation of checkouts), newest first. Restricted to super admins; requests from non-super-admins are rejected. Relay cursor connection; prefer this over the offset-based paymentEvents.
-  """
-  paymentEventsConnection(
-    """
-    Return the first N edges after `after`. Default 50; clamped to 1..200, so 0 returns one edge.
-    """
-    first: Int
-    """
-    Opaque cursor: return edges after this one. Pass a previous page's `pageInfo.endCursor`. Omit for the first page.
-    """
-    after: String
-  ): PaymentEventsConnection! @requiresPermission(scope: "super_admin", permission: "is_super_admin")
-  """
-  The smallest wallet top-ups and auto-recharge amounts this tier accepts, for a top-up form in Studio or a game. Public.
-  """
-  walletTopUpMinimums: WalletTopUpMinimums!
-  """
   Operator only. The Twenty sync's mode, queue and last error in this environment, and what the CRM workspace lacks for LIVE.
   """
   crmSyncStatus: CrmSyncStatus! @requiresPermission(scope: "operator", permission: "is_operator")
@@ -10661,72 +11238,6 @@ type Query {
     """
     tierId: BigInt
   ): ServiceQuota
-  """
-  The caller's player wallet, created empty on first access (never null). Platform-scoped: one wallet, across every org and app, pays for the player's mods past their monthly trial and any Agentic Studio model requests charged to them; org billing never touches it. Fund it via createCheckout purpose PLAYER_WALLET_TOPUP.
-  """
-  playerWalletBalance: PlayerWallet!
-  """
-  The caller's player-wallet ledger, newest first: top-ups, usage debits (per app, the app's markup included), auto-recharges, refunds, purchases, payouts and adjustments. Each usage debit names its dimension and period, and an over-charge credited back appears as an adjustment.
-  """
-  playerWalletTransactions(
-    """Max entries (default 50, max 200)."""
-    limit: Int
-    """Entries to skip (pagination)."""
-    offset: Int
-  ): [PlayerWalletTransaction!]!
-  """
-  The caller's hourly player-usage charges from the cents-era billing, newest first, optionally filtered by app. Nothing has been added since the lossless ledger took over; current usage charges are the "usage_debit" entries in playerWalletTransactions.
-  """
-  playerUsageCharges(
-    """Optional: only charges for this app."""
-    appId: BigInt
-    """
-    Maximum number of charges to return, 1 to 200 (a value outside is clamped). Defaults to 50 when omitted.
-    """
-    limit: Int
-  ): [PlayerUsageCharge!]! @deprecated(reason: "Reads the hourly cents-era charge rows, which the lossless ledger does not write. Read playerWalletTransactions: each \"usage_debit\" entry is one charge, per app, markup included.")
-  """
-  The caller's self-set spend caps (global and per-app) with running counters. The effective runtime limit is min(developer policy, self-cap, wallet balance).
-  """
-  playerSpendCaps: [PlayerSpendCap!]!
-  """
-  The caller's player-wallet auto-recharge settings (off-session card top-up before the player gate denies for funds).
-  """
-  playerAutoBilling: PlayerAutoBilling!
-  """
-  The caller's per-app player runtime gate states. Only apps where the gate has ever acted appear; absence means active. 'denied' with PLAYER_WALLET_EMPTY or PLAYER_SPEND_CAP pauses that player's grid compute only — play is never touched.
-  """
-  playerRuntimeStates: [PlayerRuntimeState!]!
-  """
-  The app's player rate-card markup in basis points on the platform base price (06 §4): the studio's usage-revenue stream, shown to players as a separate spend-history component. 0 = no markup (the BWF posture). Requires 'view_billing'.
-  """
-  playerRateMarkup(
-    """App whose markup to read."""
-    appId: BigInt!
-  ): Int! @requiresPermission(scope: "app", permission: "view_billing", scopeArg: "appId")
-  """
-  Per-player usage aggregate for an app over a trailing window (top spenders / quota utilization): the compute units each player's mods used, and what the player was charged for this app. automationUnits and compileCount are legacy and always 0 for usage since the legacy engines were removed. Requires 'view_compute_diagnostics'.
-  """
-  appPlayerUsage(
-    """App whose player usage to aggregate."""
-    appId: BigInt!
-    """Trailing window in hours (default 24, max 744)."""
-    hours: Int
-  ): [AppPlayerUsageRow!]! @requiresPermission(scope: "app", permission: "view_compute_diagnostics", scopeArg: "appId")
-  """
-  DEPRECATED (cents, truncated): read appPlayerMarkupAccruedMicrousd. Total player rate-card markup credited to this app's org wallet, in cents. Requires 'view_billing'.
-  """
-  appPlayerMarkupAccrued(
-    """App whose accrued markup to total."""
-    appId: BigInt!
-  ): BigInt! @requiresPermission(scope: "app", permission: "view_billing", scopeArg: "appId") @deprecated(reason: "Cents truncate; appPlayerMarkupAccruedMicrousd carries the exact amount.")
-  """
-  Total player rate-card markup credited to this app's org wallet (`markup_payout` rows, mirrored as CREDIT events on the ledger), in micro-USD, exact. Cents-era accruals from before the ledger are included. Requires 'view_billing'.
-  """
-  appPlayerMarkupAccruedMicrousd(
-    """App whose credited markup to total."""
-    appId: BigInt!
-  ): BigInt! @requiresPermission(scope: "app", permission: "view_billing", scopeArg: "appId")
   """
   The lossless ledger's charge rows for one app: every (payer, meter, period) or request that has been priced, with what was billed, held and written off, in micro-USD. Requires 'view_billing' on the org.
   """
@@ -11231,6 +11742,25 @@ enum CodeAdmissionMode {
   ALLOW_LIST
 }
 
+input CheckoutFilterInput {
+  """Only return checkouts using this payment provider."""
+  provider: PaymentProvider
+  """Only return checkouts created for this purpose."""
+  purpose: CheckoutPurpose
+  """Only return checkouts in this lifecycle status."""
+  status: CheckoutStatus
+  """
+  Only return checkouts created by this user (BigInt as a decimal string).
+  """
+  userId: BigInt
+  """
+  Only return checkouts targeting this organization (BigInt as a decimal string).
+  """
+  orgId: BigInt
+  """Only return checkouts targeting this app (BigInt as a decimal string)."""
+  appId: BigInt
+}
+
 """
 Scan a region for grids and report a user's effective permissions on each.
 """
@@ -11331,25 +11861,6 @@ input VoxelUpdateSelectionInput {
   from: DateTime
   """Only edits whose createdAt is at or before this time."""
   to: DateTime
-}
-
-input CheckoutFilterInput {
-  """Only return checkouts using this payment provider."""
-  provider: PaymentProvider
-  """Only return checkouts created for this purpose."""
-  purpose: CheckoutPurpose
-  """Only return checkouts in this lifecycle status."""
-  status: CheckoutStatus
-  """
-  Only return checkouts created by this user (BigInt as a decimal string).
-  """
-  userId: BigInt
-  """
-  Only return checkouts targeting this organization (BigInt as a decimal string).
-  """
-  orgId: BigInt
-  """Only return checkouts targeting this app (BigInt as a decimal string)."""
-  appId: BigInt
 }
 
 """
@@ -12296,7 +12807,7 @@ type Mutation {
     input: CreateMyAgentInput!
   ): AgentAccount!
   """
-  Rename, disable or enable a person-owned AI agent. Disabling immediately ends every live session (realtime and ck-exec) and pauses mods; enabling lifts only an owner-set disable. Session-only.
+  Update a person-owned AI agent’s display name, description, defaultModel, paused state (immediately halting /v1/model/* with AGENT_PAUSED), or disabled state. Disabling immediately ends every live session (realtime and ck-exec) and pauses mods; enabling lifts only an owner-set disable. Session-only.
   """
   updateMyAgent(
     """Target agent user id and fields to update."""
@@ -12341,6 +12852,239 @@ type Mutation {
     """Target app id and optional anchor session TTL."""
     input: SignInAgentInput!
   ): AppTokenResponse!
+  """
+  Record or revoke model provider-data consent (under ZDR / no-collection routing) for one live app from an adult human identity session. Refused for AI agents and minors. Session-only.
+  """
+  setMyModelProviderConsent(
+    """Target app id and consent decision."""
+    input: SetMyModelProviderConsentInput!
+  ): AgentAppConsentStatus!
+  """
+  Set an AI agent’s controller access mode (OWNER_ONLY default, ALLOWLIST, FRIENDS, GROUP, or PUBLIC_OPT_IN) and mode-level scopes. Session-only, owner-only.
+  """
+  setAgentAccessMode(
+    """Target agent id, access mode, optional app/group scope, and scopes."""
+    input: SetAgentAccessModeInput!
+  ): AgentAccount!
+  """
+  Grant or update an ALLOWLIST controller entry for an active player account on an AI agent. Deliberately does not inspect target age at grant time (zero age-oracle); minor safety (18+) is enforced authoritatively whenever a controller authenticates to view status or send commands. Session-only, owner-only.
+  """
+  grantAgentController(
+    """
+    Target agent id, target adult human userId or gamertag, optional app scope, and scopes.
+    """
+    input: GrantAgentControllerInput!
+  ): AgentControllerGrant!
+  """
+  Revoke a delegated controller entry from an AI agent. Session-only, owner-only.
+  """
+  revokeAgentController(
+    """Target agent id, controller user id, and optional app scope to revoke."""
+    input: RevokeAgentControllerInput!
+  ): Boolean!
+  """
+  Queue a structured remote control command (stop, pause, resume, stay, come, follow, navigate_waypoint, instruct, or owner-only end_sessions) for an AI agent. Enforces per-agent ACL scopes; pause/resume immediately toggles /v1/model/* pause enforcement. Session-only.
+  """
+  sendAgentCommand(
+    """Target agent id, command kind, priority, and optional JSON payload."""
+    input: SendAgentCommandInput!
+  ): AgentCommandRecord!
+  """
+  AGENT APP TOKEN ONLY. Poll pending queued/acked remote commands for the authenticated AI agent in its app token’s app, transitioning newly delivered queued commands to acked.
+  """
+  pollAgentCommands(
+    """Maximum number of pending commands to return (1-25, default 10)."""
+    limit: Int = 10
+  ): [AgentCommandRecord!]!
+  """
+  AGENT APP TOKEN ONLY. Report execution progress or terminal outcome (RUNNING, COMPLETED, FAILED, CANCELLED) and summary for a remote command.
+  """
+  ackAgentCommand(
+    """Command id, updated status, and optional resultSummary."""
+    input: AckAgentCommandInput!
+  ): AgentCommandRecord!
+  """
+  AGENT APP TOKEN ONLY. Publish a lightweight telemetry heartbeat (mode, active task/skill, position, vitals, inventory, saved waypoints) for Studio live status cards.
+  """
+  reportAgentHeartbeat(
+    """Current agent runtime state, coordinates, vitals, and waypoints."""
+    input: ReportAgentHeartbeatInput!
+  ): AgentLiveStatus!
+  """
+  Set or clear optional per-agent UTC-day and UTC-month model spend caps in micro-USD (1,000,000 = $1). Enforced server-side on /v1/model/* with AGENT_SPEND_CAP_REACHED while preserving allowAutoRecharge=false. Session-only, owner-only.
+  """
+  setAgentSpendCap(
+    """
+    Target agent id and optional daily/monthly micro-USD limits (null clears).
+    """
+    input: SetAgentSpendCapInput!
+  ): AgentAccount!
+  """
+  Set (or clear, by passing both limits null) one of the caller's self-set spend caps: a global or per-app daily/monthly ceiling in cents. Hitting a cap pauses that player's mods with PLAYER_SPEND_CAP until the window rolls — play is untouched. Changes replica-sync to the game runtime.
+  """
+  setPlayerSpendCap(
+    """'global' or 'app'."""
+    scope: String!
+    """The app for app scope; omit for global."""
+    appId: BigInt
+    """Daily ceiling in cents; null = no daily cap."""
+    dailyLimitCents: BigInt
+    """Monthly ceiling in cents; null = no monthly cap."""
+    monthlyLimitCents: BigInt
+  ): [PlayerSpendCap!]!
+  """
+  Begin vaulting a card on the caller's player wallet (P4b): returns a Stripe SetupIntent client secret + publishable key for the browser to confirm. On success the card is saved for wallet auto-recharge and rent auto-renew. Closes the P2 gap where players had no card-setup path.
+  """
+  beginPlayerCardSetup: PlayerCardSetup!
+  """
+  Configure the caller's player-wallet auto-recharge: enable/disable, per-period ceiling, recharge amount, and low-water threshold. Enabling requires a vaulted payment method.
+  """
+  setPlayerAutoBilling(
+    """Whether auto-recharge is enabled."""
+    enabled: Boolean!
+    """Per-period auto-recharge ceiling; null = no limit."""
+    limitCents: BigInt
+    """
+    Amount per recharge, in cents (default 1000): at least 500 ($5), the smallest player top-up (walletTopUpMinimums); less is refused with TOP_UP_BELOW_MINIMUM.
+    """
+    rechargeAmountCents: BigInt
+    """Balance threshold that triggers a recharge."""
+    lowWaterThresholdCents: BigInt
+  ): PlayerAutoBilling!
+  """
+  Set the app's player rate-card markup (0..10000 basis points on the platform base price). Markup income is credited to the organization's wallet with each player charge; wallet credit pays only for Crowded Kingdoms fees and is not paid out (API Terms §4.17). Requires 'manage_billing'.
+  """
+  setPlayerRateMarkup(
+    """App whose markup to set."""
+    appId: BigInt!
+    """Markup in basis points (0..10000)."""
+    markupBps: Int!
+  ): Int! @requiresPermission(scope: "app", permission: "manage_billing", scopeArg: "appId")
+  """
+  Creates a Checkout row, opens a hosted payment session with the selected provider, and returns the row with `externalUrl` set — redirect the user there to pay. Status starts PENDING and is reconciled to COMPLETED/FAILED later via provider webhooks (this call does not itself capture funds). The side effect applied on completion depends on `purpose` (e.g. ORG_WALLET_TOPUP credits the org wallet, APP_ACCESS_PURCHASE grants app access). Requires an authenticated user; ORG_WALLET_TOPUP additionally requires the 'manage_billing' org permission. A wallet top-up below the wallet's smallest top-up ($10 for ORG_WALLET_TOPUP, $5 for PLAYER_WALLET_TOPUP; walletTopUpMinimums) is refused with TOP_UP_BELOW_MINIMUM, and one above $999,999.99 with TOP_UP_ABOVE_MAXIMUM. An APP_ACCESS_PURCHASE is charged in its tier's currency whatever `input.currency` says, and carries the organization that owns the app whatever `input.orgId` says; the ids a purpose does not use (`orgId`, `appId`, `tierId`) are not kept. PayPal is refused with PAYMENT_CURRENCY_NOT_SUPPORTED (400) for a currency outside its two-decimal list, such as a tier priced in yen: use STRIPE. An APP_ACCESS_PURCHASE is refused with BAD_REQUEST for a tier that is free, archived or has no price the provider can charge, before a checkout is created. Purposes DONATION and PROPERTY_TOKENS are rejected. When the provider does not open the session the answer is CHECKOUT_FAILED (502) with a fixed message: nothing was charged, and the call can be made again. A payment that completes but is not the payment asked for (another currency, less than the price, a top-up of another amount, or access the app has since revoked) grants nothing: the checkout becomes FAILED, its `error` says why, and Crowded Kingdoms reviews it. Pass `input.idempotencyKey` to make retries safe (a replay returns the first checkout instead of opening a second provider session).
+  """
+  createCheckout(
+    """
+    Checkout parameters: provider, purpose, target ids, and amount. See CreateCheckoutInput for which fields each purpose requires.
+    """
+    input: CreateCheckoutInput!
+  ): Checkout!
+  """
+  Captures an approved PayPal order after the hosted checkout redirects back and returns the updated Checkout. The checkout completes (wallet credit / access grant) when PayPal reports the capture COMPLETED; while PayPal holds the capture pending the checkout stays PENDING and completes from PayPal’s webhook. A capture PayPal refuses is CHECKOUT_FAILED (502) with a fixed message, and so is one PayPal completed that could not be applied yet: its message says PayPal took the payment and not to pay again, and the same call again applies it. PayPal webhooks remain a backup for idempotent reconciliation if they arrive later. Requires an authenticated user who owns the checkout.
+  """
+  capturePaypalCheckout(
+    """
+    PayPal order id returned on the approval redirect (the `token` query parameter). Identifies the approved order to capture.
+    """
+    orderId: String!
+    """
+    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
+    """
+    idempotencyKey: String
+  ): Checkout!
+  """
+  Publishes an app to the shared Application API environment. Free under the org's app-slot quota (result.free = true); beyond the quota, publish still succeeds and metered usage is charged to the org wallet. Requires the 'manage_apps' permission on the app's org. Blocked when SHARED_GAME_API_URL is not configured.
+  """
+  publishAppToShared(
+    """App id (BigInt) to publish to the shared environment."""
+    appId: BigInt!
+    """
+    @deprecated Ignored. Shared app subscriptions are replaced by org wallet usage billing.
+    """
+    planId: BigInt
+    """
+    @deprecated Ignored. Shared app subscriptions are replaced by org wallet usage billing.
+    """
+    provider: PaymentProvider
+    """@deprecated Ignored."""
+    successUrl: String
+    """@deprecated Ignored."""
+    cancelUrl: String
+    """
+    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
+    """
+    idempotencyKey: String
+  ): PublishAppResult!
+  """
+  DESTRUCTIVE. Cancels an app's paid shared-environment subscription. The app loses its paid shared slot (typically at currentPeriodEnd) and may be denied runtime once the period lapses unless a free slot covers it. Returns the updated subscription. Requires the 'manage_billing' permission on the app's org.
+  """
+  cancelSharedSubscription(
+    """App id (BigInt) whose subscription to cancel."""
+    appId: BigInt!
+    """
+    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
+    """
+    idempotencyKey: String
+  ): AppSharedSubscription!
+  """
+  Reserve capacity for a shared app. A reservation is a FLOOR, not a ceiling: the platform provisions and holds a minimum for you and does not limit what you may use beyond it. Billed monthly from the org wallet whether or not it is used; upgrades are prorated for the current month. Requires 'manage_billing' on the app's org.
+  """
+  setAppReservedThroughput(
+    """Org, app, and desired reserved throughput in bytes/s."""
+    input: SetAppReservedThroughputInput!
+    """
+    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying.
+    """
+    idempotencyKey: String
+  ): SetAppReservedThroughputResult!
+  """
+  Sets per-app hourly/daily spend caps (in cents) and returns the re-evaluated runtime state. Pass null for a limit to clear that cap. Exceeding a cap denies the app's runtime (runtimeDenialReason = spend_cap). Requires the 'manage_billing' permission on the app's org.
+  """
+  setAppSpendCaps(
+    """App id (BigInt) to set spend caps on."""
+    appId: BigInt!
+    """Hourly spend cap in cents. Null clears the hourly cap."""
+    hourlyLimitCents: BigInt
+    """Daily spend cap in cents. Null clears the daily cap."""
+    dailyLimitCents: BigInt
+  ): AppRuntimeState!
+  """
+  Enables or disables off-session auto-billing for an org and updates its thresholds. When enabled and the wallet falls to lowWaterThresholdCents, the saved payment method is charged rechargeAmountCents (requires setupSharedPaymentMethod first). Pass limitCents=null for no per-period cap. Requires the 'manage_billing' org permission.
+  """
+  setAutoBilling(
+    """Organization id (BigInt) to configure auto-billing for."""
+    orgId: BigInt!
+    """Whether to enable off-session auto-billing."""
+    enabled: Boolean!
+    """Max auto-billed per period, in cents. Null = no limit."""
+    limitCents: BigInt
+    """
+    Amount to top up the wallet by on each auto-recharge, in cents: at least 1000 ($10), the smallest organization top-up (walletTopUpMinimums); less is refused with TOP_UP_BELOW_MINIMUM.
+    """
+    rechargeAmountCents: BigInt
+    """Wallet balance at or below which an auto-recharge triggers, in cents."""
+    lowWaterThresholdCents: BigInt
+    """
+    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
+    """
+    idempotencyKey: String
+  ): OrgAutoBilling!
+  """
+  Begins vaulting a card for off-session auto-billing. Returns a Stripe SetupIntent client secret the browser confirms; no charge is made here. Requires the 'manage_billing' org permission.
+  """
+  setupSharedPaymentMethod(
+    """Organization id (BigInt) to vault a payment method for."""
+    orgId: BigInt!
+    """
+    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
+    """
+    idempotencyKey: String
+  ): PaymentMethodSetup!
+  """
+  Removes a saved (vaulted) off-session payment method from the org; returns true on success. If it was the method backing auto-billing, recharges will fail until another is set up. Requires the 'manage_billing' org permission.
+  """
+  removeSharedPaymentMethod(
+    """Organization id (BigInt) that owns the payment method."""
+    orgId: BigInt!
+    """
+    Id (BigInt) of the saved payment method to remove (see orgPaymentMethods).
+    """
+    paymentMethodId: BigInt!
+    """
+    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
+    """
+    idempotencyKey: String
+  ): Boolean!
   """
   ORG TOKEN ONLY. Open a fleet session for one of your organization's game servers: one realtime session the server holds for itself, in which it carries the players who are on it. Call from the server with `Authorization: Bearer cko_...` (scope fleet:session) when the server starts; a request with an Origin header is refused. The answer is the session's token (its signing key; keep it on the server), its gameTokenId, when it expires (24 hours; keep it with refreshFleetSession), how many players it may carry at once (maxPlayers) and the realtime server to connect to. A player still signs in once, when they join the game (mintManagedPlayerToken); the server then carries that player with the player's own token, and a player who moves to another of your servers is carried by that server with no call to this API. The app must be one of your organization's apps (and in the token's app list, if it has one). Refused FORBIDDEN until a Crowded Kingdoms operator has switched fleet sessions on for the organization (orgManagedPlayerSettings.fleetSessionsEnabled), ORG_LEGAL_ACCEPTANCE_REQUIRED until an admin has accepted the current Org-Managed Players Addendum, and FLEET_SESSION_LIMIT when the organization holds as many sessions as it may (maxFleetSessions). Open one session for each game server.
   """
@@ -13348,131 +14092,6 @@ type Mutation {
     orgId: BigInt
   ): FreeTierCheckResult! @requiresPermission(scope: "operator", permission: "is_operator")
   """
-  Publishes an app to the shared Application API environment. Free under the org's app-slot quota (result.free = true); beyond the quota, publish still succeeds and metered usage is charged to the org wallet. Requires the 'manage_apps' permission on the app's org. Blocked when SHARED_GAME_API_URL is not configured.
-  """
-  publishAppToShared(
-    """App id (BigInt) to publish to the shared environment."""
-    appId: BigInt!
-    """
-    @deprecated Ignored. Shared app subscriptions are replaced by org wallet usage billing.
-    """
-    planId: BigInt
-    """
-    @deprecated Ignored. Shared app subscriptions are replaced by org wallet usage billing.
-    """
-    provider: PaymentProvider
-    """@deprecated Ignored."""
-    successUrl: String
-    """@deprecated Ignored."""
-    cancelUrl: String
-    """
-    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
-    """
-    idempotencyKey: String
-  ): PublishAppResult!
-  """
-  DESTRUCTIVE. Cancels an app's paid shared-environment subscription. The app loses its paid shared slot (typically at currentPeriodEnd) and may be denied runtime once the period lapses unless a free slot covers it. Returns the updated subscription. Requires the 'manage_billing' permission on the app's org.
-  """
-  cancelSharedSubscription(
-    """App id (BigInt) whose subscription to cancel."""
-    appId: BigInt!
-    """
-    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
-    """
-    idempotencyKey: String
-  ): AppSharedSubscription!
-  """
-  Reserve capacity for a shared app. A reservation is a FLOOR, not a ceiling: the platform provisions and holds a minimum for you and does not limit what you may use beyond it. Billed monthly from the org wallet whether or not it is used; upgrades are prorated for the current month. Requires 'manage_billing' on the app's org.
-  """
-  setAppReservedThroughput(
-    """Org, app, and desired reserved throughput in bytes/s."""
-    input: SetAppReservedThroughputInput!
-    """
-    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying.
-    """
-    idempotencyKey: String
-  ): SetAppReservedThroughputResult!
-  """
-  Sets per-app hourly/daily spend caps (in cents) and returns the re-evaluated runtime state. Pass null for a limit to clear that cap. Exceeding a cap denies the app's runtime (runtimeDenialReason = spend_cap). Requires the 'manage_billing' permission on the app's org.
-  """
-  setAppSpendCaps(
-    """App id (BigInt) to set spend caps on."""
-    appId: BigInt!
-    """Hourly spend cap in cents. Null clears the hourly cap."""
-    hourlyLimitCents: BigInt
-    """Daily spend cap in cents. Null clears the daily cap."""
-    dailyLimitCents: BigInt
-  ): AppRuntimeState!
-  """
-  Enables or disables off-session auto-billing for an org and updates its thresholds. When enabled and the wallet falls to lowWaterThresholdCents, the saved payment method is charged rechargeAmountCents (requires setupSharedPaymentMethod first). Pass limitCents=null for no per-period cap. Requires the 'manage_billing' org permission.
-  """
-  setAutoBilling(
-    """Organization id (BigInt) to configure auto-billing for."""
-    orgId: BigInt!
-    """Whether to enable off-session auto-billing."""
-    enabled: Boolean!
-    """Max auto-billed per period, in cents. Null = no limit."""
-    limitCents: BigInt
-    """
-    Amount to top up the wallet by on each auto-recharge, in cents: at least 1000 ($10), the smallest organization top-up (walletTopUpMinimums); less is refused with TOP_UP_BELOW_MINIMUM.
-    """
-    rechargeAmountCents: BigInt
-    """Wallet balance at or below which an auto-recharge triggers, in cents."""
-    lowWaterThresholdCents: BigInt
-    """
-    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
-    """
-    idempotencyKey: String
-  ): OrgAutoBilling!
-  """
-  Begins vaulting a card for off-session auto-billing. Returns a Stripe SetupIntent client secret the browser confirms; no charge is made here. Requires the 'manage_billing' org permission.
-  """
-  setupSharedPaymentMethod(
-    """Organization id (BigInt) to vault a payment method for."""
-    orgId: BigInt!
-    """
-    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
-    """
-    idempotencyKey: String
-  ): PaymentMethodSetup!
-  """
-  Removes a saved (vaulted) off-session payment method from the org; returns true on success. If it was the method backing auto-billing, recharges will fail until another is set up. Requires the 'manage_billing' org permission.
-  """
-  removeSharedPaymentMethod(
-    """Organization id (BigInt) that owns the payment method."""
-    orgId: BigInt!
-    """
-    Id (BigInt) of the saved payment method to remove (see orgPaymentMethods).
-    """
-    paymentMethodId: BigInt!
-    """
-    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
-    """
-    idempotencyKey: String
-  ): Boolean!
-  """
-  Creates a Checkout row, opens a hosted payment session with the selected provider, and returns the row with `externalUrl` set — redirect the user there to pay. Status starts PENDING and is reconciled to COMPLETED/FAILED later via provider webhooks (this call does not itself capture funds). The side effect applied on completion depends on `purpose` (e.g. ORG_WALLET_TOPUP credits the org wallet, APP_ACCESS_PURCHASE grants app access). Requires an authenticated user; ORG_WALLET_TOPUP additionally requires the 'manage_billing' org permission. A wallet top-up below the wallet's smallest top-up ($10 for ORG_WALLET_TOPUP, $5 for PLAYER_WALLET_TOPUP; walletTopUpMinimums) is refused with TOP_UP_BELOW_MINIMUM, and one above $999,999.99 with TOP_UP_ABOVE_MAXIMUM. An APP_ACCESS_PURCHASE is charged in its tier's currency whatever `input.currency` says, and carries the organization that owns the app whatever `input.orgId` says; the ids a purpose does not use (`orgId`, `appId`, `tierId`) are not kept. PayPal is refused with PAYMENT_CURRENCY_NOT_SUPPORTED (400) for a currency outside its two-decimal list, such as a tier priced in yen: use STRIPE. An APP_ACCESS_PURCHASE is refused with BAD_REQUEST for a tier that is free, archived or has no price the provider can charge, before a checkout is created. Purposes DONATION and PROPERTY_TOKENS are rejected. When the provider does not open the session the answer is CHECKOUT_FAILED (502) with a fixed message: nothing was charged, and the call can be made again. A payment that completes but is not the payment asked for (another currency, less than the price, a top-up of another amount, or access the app has since revoked) grants nothing: the checkout becomes FAILED, its `error` says why, and Crowded Kingdoms reviews it. Pass `input.idempotencyKey` to make retries safe (a replay returns the first checkout instead of opening a second provider session).
-  """
-  createCheckout(
-    """
-    Checkout parameters: provider, purpose, target ids, and amount. See CreateCheckoutInput for which fields each purpose requires.
-    """
-    input: CreateCheckoutInput!
-  ): Checkout!
-  """
-  Captures an approved PayPal order after the hosted checkout redirects back and returns the updated Checkout. The checkout completes (wallet credit / access grant) when PayPal reports the capture COMPLETED; while PayPal holds the capture pending the checkout stays PENDING and completes from PayPal’s webhook. A capture PayPal refuses is CHECKOUT_FAILED (502) with a fixed message, and so is one PayPal completed that could not be applied yet: its message says PayPal took the payment and not to pay again, and the same call again applies it. PayPal webhooks remain a backup for idempotent reconciliation if they arrive later. Requires an authenticated user who owns the checkout.
-  """
-  capturePaypalCheckout(
-    """
-    PayPal order id returned on the approval redirect (the `token` query parameter). Identifies the approved order to capture.
-    """
-    orderId: String!
-    """
-    Optional idempotency key. Recommended for retries: replaying with the same key and identical arguments returns the first result instead of re-applying; the same key with different arguments returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
-    """
-    idempotencyKey: String
-  ): Checkout!
-  """
   Operator only. Sets the Twenty sync's mode (OFF, SHADOW, LIVE) and whether its signed webhook is accepted; recorded in crm_sync_changes. LIVE sends studio and developer contacts to the CRM.
   """
   setCrmSync(input: SetCrmSyncInput!): CrmSyncStatus! @requiresPermission(scope: "operator", permission: "is_operator")
@@ -13572,47 +14191,6 @@ type Mutation {
     """
     idempotencyKey: String
   ): Boolean!
-  """
-  Set (or clear, by passing both limits null) one of the caller's self-set spend caps: a global or per-app daily/monthly ceiling in cents. Hitting a cap pauses that player's mods with PLAYER_SPEND_CAP until the window rolls — play is untouched. Changes replica-sync to the game runtime.
-  """
-  setPlayerSpendCap(
-    """'global' or 'app'."""
-    scope: String!
-    """The app for app scope; omit for global."""
-    appId: BigInt
-    """Daily ceiling in cents; null = no daily cap."""
-    dailyLimitCents: BigInt
-    """Monthly ceiling in cents; null = no monthly cap."""
-    monthlyLimitCents: BigInt
-  ): [PlayerSpendCap!]!
-  """
-  Begin vaulting a card on the caller's player wallet (P4b): returns a Stripe SetupIntent client secret + publishable key for the browser to confirm. On success the card is saved for wallet auto-recharge and rent auto-renew. Closes the P2 gap where players had no card-setup path.
-  """
-  beginPlayerCardSetup: PlayerCardSetup!
-  """
-  Configure the caller's player-wallet auto-recharge: enable/disable, per-period ceiling, recharge amount, and low-water threshold. Enabling requires a vaulted payment method.
-  """
-  setPlayerAutoBilling(
-    """Whether auto-recharge is enabled."""
-    enabled: Boolean!
-    """Per-period auto-recharge ceiling; null = no limit."""
-    limitCents: BigInt
-    """
-    Amount per recharge, in cents (default 1000): at least 500 ($5), the smallest player top-up (walletTopUpMinimums); less is refused with TOP_UP_BELOW_MINIMUM.
-    """
-    rechargeAmountCents: BigInt
-    """Balance threshold that triggers a recharge."""
-    lowWaterThresholdCents: BigInt
-  ): PlayerAutoBilling!
-  """
-  Set the app's player rate-card markup (0..10000 basis points on the platform base price). Markup income is credited to the organization's wallet with each player charge; wallet credit pays only for Crowded Kingdoms fees and is not paid out (API Terms §4.17). Requires 'manage_billing'.
-  """
-  setPlayerRateMarkup(
-    """App whose markup to set."""
-    appId: BigInt!
-    """Markup in basis points (0..10000)."""
-    markupBps: Int!
-  ): Int! @requiresPermission(scope: "app", permission: "manage_billing", scopeArg: "appId")
   """
   Operator only. Close an over-billed charge (an I3 finding: its priced total fell below what was billed and written off). The billed part of the difference is credited to the payer (a wallet credit and a CREDIT event); a written-off part (an exempt org) was never paid, so no money moves and a WRITE_OFF event of the opposite sign (reason OVERBILL_REVERSAL) offsets it. creditedMicrousd is the wallet credit only. Idempotent per charge state.
   """
@@ -14935,6 +15513,18 @@ input UpdateMyAgentInput {
   True disables the agent and immediately ends all live sessions; false lifts an owner-set disable (a platform block stays an operator’s to lift).
   """
   disabled: Boolean
+  """
+  Optional player-facing description or notes (at most 500 characters; empty string clears).
+  """
+  description: String
+  """
+  Optional preferred model identifier from the allowed catalog (at most 160 characters; empty string clears).
+  """
+  defaultModel: String
+  """
+  True pauses the agent (immediately halting /v1/model/* with AGENT_PAUSED and queuing a pause command); false resumes it.
+  """
+  paused: Boolean
 }
 
 """
@@ -14963,6 +15553,203 @@ input SignInAgentInput {
   Optional anchor session lifetime in seconds (60 to 604800, default 86400). App tokens refresh via refreshAppToken until this anchor expires.
   """
   sessionTtlSeconds: Int
+}
+
+"""
+Record or revoke model provider-data consent for one app from an adult human identity session.
+"""
+input SetMyModelProviderConsentInput {
+  """Target app id (BigInt as decimal string)."""
+  appId: BigInt!
+  """True to accept provider-data routing under ZDR; false to revoke."""
+  consented: Boolean!
+}
+
+"""Configure an AI agent’s controller access mode and mode-level scopes."""
+input SetAgentAccessModeInput {
+  """Target AI agent user id."""
+  agentUserId: BigInt!
+  """Desired controller access mode (default OWNER_ONLY)."""
+  accessMode: AgentAccessMode!
+  """
+  Optional app id required when accessMode is GROUP (and optional for FRIENDS).
+  """
+  accessAppId: BigInt
+  """Target CK group id (team/channel) when accessMode is GROUP."""
+  accessGroupId: BigInt
+  """
+  Scopes granted to adult friends when accessMode is FRIENDS (subset of read:status, command:stop, command:movement, command:instruct).
+  """
+  friendsScopes: [String!]
+  """Scopes granted to adult group members when accessMode is GROUP."""
+  groupScopes: [String!]
+  """
+  Scopes granted to any verified 18+ human player when accessMode is PUBLIC_OPT_IN.
+  """
+  publicScopes: [String!]
+}
+
+"""
+Grant or update an ALLOWLIST controller entry for an AI agent by controllerUserId or exact gamertag.
+"""
+input GrantAgentControllerInput {
+  """Target AI agent user id."""
+  agentUserId: BigInt!
+  """
+  Target adult human controller user id (provide either controllerUserId or gamertag).
+  """
+  controllerUserId: BigInt
+  """
+  Case-insensitive gamertag lookup (used when controllerUserId is omitted).
+  """
+  gamertag: String
+  """Optional disambiguation when resolving by gamertag."""
+  disambiguation: String
+  """Optional app id scoping this grant; omit for all apps."""
+  appId: BigInt
+  """
+  Non-empty list of scopes to grant (subset of read:status, command:stop, command:movement, command:instruct).
+  """
+  scopes: [String!]!
+}
+
+"""Revoke a delegated controller entry from an AI agent."""
+input RevokeAgentControllerInput {
+  """Target AI agent user id."""
+  agentUserId: BigInt!
+  """Controller user id to revoke."""
+  controllerUserId: BigInt!
+  """
+  Optional app id scope to revoke; omit to remove the global (all-apps) grant.
+  """
+  appId: BigInt
+}
+
+"""
+Send a remote command to an AI agent from Studio or an authorized game session.
+"""
+input SendAgentCommandInput {
+  """Target AI agent user id."""
+  agentUserId: BigInt!
+  """Optional app id scoping delivery to one app."""
+  appId: BigInt
+  """Structured command kind."""
+  kind: AgentCommandKind!
+  """Execution priority (defaults to PREEMPT)."""
+  priority: AgentCommandPriority
+  """
+  Optional JSON object string carrying command arguments (at most 8192 bytes, e.g. {"instruction":"..."} or {"waypoint":"base"}).
+  """
+  payloadJson: String
+  """Optional source label ("studio" default, or "game")."""
+  source: String
+}
+
+"""Acknowledge or update the execution status of a polled remote command."""
+input AckAgentCommandInput {
+  """Command id to update."""
+  commandId: BigInt!
+  """New lifecycle status (RUNNING, COMPLETED, FAILED, or CANCELLED)."""
+  status: AgentCommandStatus!
+  """Optional concise outcome summary (at most 500 characters)."""
+  resultSummary: String
+}
+
+"""
+Publish a live telemetry heartbeat from an authenticated AI agent runner.
+"""
+input ReportAgentHeartbeatInput {
+  """Current runtime activity mode."""
+  mode: AgentHeartbeatMode!
+  """Current high-level task (at most 256 chars)."""
+  activeTask: String
+  """Active skill identifier (at most 64 chars)."""
+  activeSkill: String
+  """Short progress text (at most 256 chars)."""
+  progress: String
+  """JSON object string for position ({ x, y, z, dimension })."""
+  positionJson: String
+  """JSON object string for vitals ({ health, food })."""
+  vitalsJson: String
+  """JSON string of top inventory items (at most 8192 bytes)."""
+  topInventoryJson: String
+  """JSON string of saved waypoints (at most 16384 bytes)."""
+  waypointsJson: String
+  """Runner software version (at most 64 chars)."""
+  runnerVersion: String
+}
+
+"""
+Set or clear optional per-agent UTC-day and UTC-month model spend caps in micro-USD (1,000,000 = $1).
+"""
+input SetAgentSpendCapInput {
+  """Target AI agent user id."""
+  agentUserId: BigInt!
+  """
+  Daily spend ceiling in micro-USD (>= 0), or null to clear the per-agent daily cap.
+  """
+  dailyLimitMicrousd: BigInt
+  """
+  Monthly spend ceiling in micro-USD (>= 0), or null to clear the per-agent monthly cap.
+  """
+  monthlyLimitMicrousd: BigInt
+}
+
+input CreateCheckoutInput {
+  """Payment processor to use for this checkout (STRIPE or PAYPAL)."""
+  provider: PaymentProvider!
+  """
+  What the checkout is for; determines which other fields are required and the side effect applied on completion. DONATION and PROPERTY_TOKENS are rejected.
+  """
+  purpose: CheckoutPurpose!
+  """
+  Target organization (BigInt as a decimal string). Required for ORG_WALLET_TOPUP; ignored for other purposes.
+  """
+  orgId: BigInt
+  """
+  Target app (BigInt as a decimal string). Required for APP_ACCESS_PURCHASE and SHARED_APP_SUBSCRIPTION.
+  """
+  appId: BigInt
+  """
+  Access tier to purchase (BigInt as a decimal string). Required for APP_ACCESS_PURCHASE.
+  """
+  tierId: BigInt
+  """
+  Shared-environment plan id (a shared_env_plans.plan_id, BigInt as a decimal string). Required for SHARED_APP_SUBSCRIPTION.
+  """
+  planId: BigInt
+  """
+  Charge amount in minor currency units (cents) of `currency`, as a BigInt decimal string. Required for ORG_WALLET_TOPUP and PLAYER_WALLET_TOPUP, and at least the wallet’s smallest top-up: 1000 ($10) for ORG_WALLET_TOPUP and 500 ($5) for PLAYER_WALLET_TOPUP (walletTopUpMinimums); less is refused with TOP_UP_BELOW_MINIMUM.
+  """
+  amountCents: BigInt
+  """ISO-4217 currency code, lowercase (e.g. "usd"). Defaults to "usd"."""
+  currency: String = "usd"
+  """
+  Absolute URL the provider redirects to after a successful payment. Optional; a server default is used if omitted.
+  """
+  successUrl: String
+  """
+  Absolute URL the provider redirects to if the user cancels. Optional; a server default is used if omitted.
+  """
+  cancelUrl: String
+  """
+  Optional idempotency key. Recommended for retries: replaying with the same key and identical input returns the first checkout instead of opening a second provider session; the same key with different input returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
+  """
+  idempotencyKey: String
+}
+
+"""
+Set or change an app's reserved REALTIME (UDP) capacity on the shared environment. Reservations are sold in two independent dimensions and this mutation sets one of them; read both back from App.reservedUdpBytesPerSec and App.reservedGraphqlOpsPerSec.
+"""
+input SetAppReservedThroughputInput {
+  """Organization that owns the app."""
+  orgId: BigInt!
+  """App to configure reserved realtime (UDP) capacity for."""
+  appId: BigInt!
+  """
+  Reserved sustained realtime capacity in bytes/s (decimal MB/s: 1_000_000 = 1 MB/s). 0 clears the reservation, which releases the provisioned floor and stops the monthly fee. A reservation buys capacity, not volume: the fee is charged in addition to metered usage and includes no data allowance.
+  """
+  reservedBytesPerSec: BigInt!
 }
 
 """The app to open a fleet session in."""
@@ -15926,63 +16713,6 @@ input SetOrgProjectProfileReviewInput {
   status: ProjectProfileStatus!
   """Why, for the audit (billing_rate_changes)."""
   reason: String!
-}
-
-"""
-Set or change an app's reserved REALTIME (UDP) capacity on the shared environment. Reservations are sold in two independent dimensions and this mutation sets one of them; read both back from App.reservedUdpBytesPerSec and App.reservedGraphqlOpsPerSec.
-"""
-input SetAppReservedThroughputInput {
-  """Organization that owns the app."""
-  orgId: BigInt!
-  """App to configure reserved realtime (UDP) capacity for."""
-  appId: BigInt!
-  """
-  Reserved sustained realtime capacity in bytes/s (decimal MB/s: 1_000_000 = 1 MB/s). 0 clears the reservation, which releases the provisioned floor and stops the monthly fee. A reservation buys capacity, not volume: the fee is charged in addition to metered usage and includes no data allowance.
-  """
-  reservedBytesPerSec: BigInt!
-}
-
-input CreateCheckoutInput {
-  """Payment processor to use for this checkout (STRIPE or PAYPAL)."""
-  provider: PaymentProvider!
-  """
-  What the checkout is for; determines which other fields are required and the side effect applied on completion. DONATION and PROPERTY_TOKENS are rejected.
-  """
-  purpose: CheckoutPurpose!
-  """
-  Target organization (BigInt as a decimal string). Required for ORG_WALLET_TOPUP; ignored for other purposes.
-  """
-  orgId: BigInt
-  """
-  Target app (BigInt as a decimal string). Required for APP_ACCESS_PURCHASE and SHARED_APP_SUBSCRIPTION.
-  """
-  appId: BigInt
-  """
-  Access tier to purchase (BigInt as a decimal string). Required for APP_ACCESS_PURCHASE.
-  """
-  tierId: BigInt
-  """
-  Shared-environment plan id (a shared_env_plans.plan_id, BigInt as a decimal string). Required for SHARED_APP_SUBSCRIPTION.
-  """
-  planId: BigInt
-  """
-  Charge amount in minor currency units (cents) of `currency`, as a BigInt decimal string. Required for ORG_WALLET_TOPUP and PLAYER_WALLET_TOPUP, and at least the wallet’s smallest top-up: 1000 ($10) for ORG_WALLET_TOPUP and 500 ($5) for PLAYER_WALLET_TOPUP (walletTopUpMinimums); less is refused with TOP_UP_BELOW_MINIMUM.
-  """
-  amountCents: BigInt
-  """ISO-4217 currency code, lowercase (e.g. "usd"). Defaults to "usd"."""
-  currency: String = "usd"
-  """
-  Absolute URL the provider redirects to after a successful payment. Optional; a server default is used if omitted.
-  """
-  successUrl: String
-  """
-  Absolute URL the provider redirects to if the user cancels. Optional; a server default is used if omitted.
-  """
-  cancelUrl: String
-  """
-  Optional idempotency key. Recommended for retries: replaying with the same key and identical input returns the first checkout instead of opening a second provider session; the same key with different input returns IDEMPOTENCY_CONFLICT. Keys expire after 24h.
-  """
-  idempotencyKey: String
 }
 
 """Operator only: the Twenty sync's mode and webhook switch."""

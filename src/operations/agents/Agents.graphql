@@ -7,6 +7,17 @@ fragment AgentAccountFields on AgentAccount {
   disambiguation
   isAgent
   disabled
+  description
+  defaultModel
+  paused
+  accessMode
+  accessAppId
+  accessGroupId
+  friendsScopes
+  groupScopes
+  publicScopes
+  dailySpendCapMicrousd
+  monthlySpendCapMicrousd
   createdAt
 }
 
@@ -22,6 +33,38 @@ fragment AgentCredentialFields on AgentCredential {
   lastUsedAt
   revokedAt
   createdAt
+}
+
+fragment AgentCommandFields on AgentCommandRecord {
+  commandId
+  agentUserId
+  appId
+  issuedByUserId
+  issuedByGamertag
+  source
+  kind
+  priority
+  payloadJson
+  status
+  resultSummary
+  createdAt
+  updatedAt
+}
+
+fragment AgentLiveStatusFields on AgentLiveStatus {
+  agentUserId
+  appId
+  online
+  mode
+  activeTask
+  activeSkill
+  progress
+  positionJson
+  vitalsJson
+  topInventoryJson
+  waypointsJson
+  runnerVersion
+  updatedAt
 }
 
 query MyAgents {
@@ -93,5 +136,240 @@ mutation SignInAgent($input: SignInAgentInput!) {
       status
       reason
     }
+  }
+}
+
+query MyAgentReadiness($appIds: [BigInt!]) {
+  myAgentReadiness(appIds: $appIds) {
+    isAdult
+    emailConfirmed
+    playerTermsAccepted
+    walletBalanceMicrousd
+    walletHoldsMicrousd
+    todayTotalAgentSpendMicrousd
+    appConsents {
+      appId
+      consented
+      consentedAt
+    }
+  }
+}
+
+mutation SetMyModelProviderConsent($input: SetMyModelProviderConsentInput!) {
+  setMyModelProviderConsent(input: $input) {
+    appId
+    consented
+    consentedAt
+  }
+}
+
+query ExternalAgentApps($query: String, $limit: Int) {
+  externalAgentApps(query: $query, limit: $limit) {
+    appId
+    name
+    slug
+    orgName
+    visibility
+    hasAccess
+    providerConsented
+    allowedModelIds
+  }
+}
+
+query AvailableAgentModels($appId: BigInt) {
+  availableAgentModels(appId: $appId) {
+    modelId
+    supportsImages
+    inputMicrousdPerMillion
+    outputMicrousdPerMillion
+  }
+}
+
+query AgentControllers($agentUserId: BigInt!) {
+  agentControllers(agentUserId: $agentUserId) {
+    agentUserId
+    controllerUserId
+    gamertag
+    disambiguation
+    appId
+    scopes
+    createdAt
+    updatedAt
+  }
+}
+
+query MyControlledAgents {
+  myControlledAgents {
+    agentUserId
+    ownerUserId
+    ownerGamertag
+    gamertag
+    disambiguation
+    description
+    paused
+    disabled
+    appId
+    scopes
+    online
+  }
+}
+
+mutation SetAgentAccessMode($input: SetAgentAccessModeInput!) {
+  setAgentAccessMode(input: $input) {
+    ...AgentAccountFields
+  }
+}
+
+mutation GrantAgentController($input: GrantAgentControllerInput!) {
+  grantAgentController(input: $input) {
+    agentUserId
+    controllerUserId
+    gamertag
+    disambiguation
+    appId
+    scopes
+    createdAt
+    updatedAt
+  }
+}
+
+mutation RevokeAgentController($input: RevokeAgentControllerInput!) {
+  revokeAgentController(input: $input)
+}
+
+query MyControllerPolicy($appId: BigInt) {
+  myControllerPolicy(appId: $appId) {
+    agentUserId
+    ownerUserId
+    ownerGamertag
+    appId
+    paused
+    defaultModel
+    accessMode
+    accessGroupId
+    friendsScopes
+    groupScopes
+    publicScopes
+    controllers {
+      userId
+      gamertag
+      disambiguation
+      scopes
+    }
+  }
+}
+
+mutation SendAgentCommand($input: SendAgentCommandInput!) {
+  sendAgentCommand(input: $input) {
+    ...AgentCommandFields
+  }
+}
+
+query AgentCommands(
+  $agentUserId: BigInt!
+  $limit: Int
+  $status: AgentCommandStatus
+  $appId: BigInt
+) {
+  agentCommands(
+    agentUserId: $agentUserId
+    limit: $limit
+    status: $status
+    appId: $appId
+  ) {
+    ...AgentCommandFields
+  }
+}
+
+mutation PollAgentCommands($limit: Int) {
+  pollAgentCommands(limit: $limit) {
+    ...AgentCommandFields
+  }
+}
+
+mutation AckAgentCommand($input: AckAgentCommandInput!) {
+  ackAgentCommand(input: $input) {
+    ...AgentCommandFields
+  }
+}
+
+mutation ReportAgentHeartbeat($input: ReportAgentHeartbeatInput!) {
+  reportAgentHeartbeat(input: $input) {
+    ...AgentLiveStatusFields
+  }
+}
+
+query AgentLiveStatus($agentUserId: BigInt!, $appId: BigInt) {
+  agentLiveStatus(agentUserId: $agentUserId, appId: $appId) {
+    ...AgentLiveStatusFields
+  }
+}
+
+query MyAgentUsage(
+  $agentUserId: BigInt!
+  $appId: BigInt
+  $windowDays: Int
+  $recentLimit: Int
+) {
+  myAgentUsage(
+    agentUserId: $agentUserId
+    appId: $appId
+    windowDays: $windowDays
+    recentLimit: $recentLimit
+  ) {
+    agentUserId
+    appId
+    windowDays
+    totalRequests
+    totalChargeMicrousd
+    totalPromptTokens
+    totalCompletionTokens
+    totalReasoningTokens
+    dailySpendMicrousd
+    monthlySpendMicrousd
+    dailySpendCapMicrousd
+    monthlySpendCapMicrousd
+    platformComputeMicrousd
+    byModel {
+      modelId
+      requests
+      chargeMicrousd
+      promptTokens
+      completionTokens
+      reasoningTokens
+    }
+    recentRequests {
+      usageId
+      appId
+      requestedModel
+      resolvedModel
+      status
+      promptTokens
+      completionTokens
+      reasoningTokens
+      chargeMicrousd
+      occurredAt
+    }
+  }
+}
+
+mutation SetAgentSpendCap($input: SetAgentSpendCapInput!) {
+  setAgentSpendCap(input: $input) {
+    ...AgentAccountFields
+  }
+}
+
+query AgentAuditEvents($agentUserId: BigInt!, $limit: Int) {
+  agentAuditEvents(agentUserId: $agentUserId, limit: $limit) {
+    eventId
+    agentUserId
+    eventType
+    actorUserId
+    appId
+    credentialId
+    credentialLabel
+    territoryCode
+    detailJson
+    createdAt
   }
 }

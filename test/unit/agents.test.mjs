@@ -100,3 +100,73 @@ test('users.playerProfiles falls back cleanly when an older API lacks isAgent', 
     { userId: '11', gamertag: 'LegacyPlayer', disambiguation: null, isAgent: false },
   ]);
 });
+
+test('agents hub helpers wrap ACLs, remote commands, heartbeats, spend caps, and usage', async () => {
+  const seen = [];
+  const client = new CrowdyClient({
+    httpUrl: 'https://ck.dev.crowdedkingdoms.com',
+    fetch: fakeFetch(({ body }) => {
+      seen.push(body);
+      if (body.query.includes('MyControllerPolicy')) {
+        return {
+          body: {
+            data: {
+              myControllerPolicy: {
+                agentUserId: '500',
+                ownerUserId: '100',
+                ownerGamertag: 'OwnerOne',
+                appId: '42',
+                paused: false,
+                defaultModel: 'z-ai/glm-5.3-flash',
+                accessMode: 'ALLOWLIST',
+                accessGroupId: null,
+                friendsScopes: [],
+                groupScopes: [],
+                publicScopes: [],
+                controllers: [],
+              },
+            },
+          },
+        };
+      }
+      if (body.query.includes('PollAgentCommands')) {
+        return { body: { data: { pollAgentCommands: [] } } };
+      }
+      if (body.query.includes('ReportAgentHeartbeat')) {
+        return {
+          body: {
+            data: {
+              reportAgentHeartbeat: {
+                agentUserId: '500',
+                appId: '42',
+                online: true,
+                mode: 'STANDBY',
+                activeTask: null,
+                activeSkill: null,
+                progress: null,
+                positionJson: null,
+                vitalsJson: null,
+                topInventoryJson: null,
+                waypointsJson: null,
+                runnerVersion: '0.2.0',
+                updatedAt: '2027-01-01T00:00:00.000Z',
+              },
+            },
+          },
+        };
+      }
+      return { body: { data: {} } };
+    }),
+  });
+
+  const policy = await client.agents.myControllerPolicy('42');
+  assert.equal(policy.accessMode, 'ALLOWLIST');
+  const cmds = await client.agents.pollCommands(5);
+  assert.deepEqual(cmds, []);
+  const hb = await client.agents.reportHeartbeat({
+    mode: 'STANDBY',
+    runnerVersion: '0.2.0',
+  });
+  assert.equal(hb.online, true);
+  assert.equal(seen.length, 3);
+});
