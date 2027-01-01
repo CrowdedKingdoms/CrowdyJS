@@ -592,6 +592,8 @@ export type AgentControllerPolicy = {
   agentUserId: Scalars['BigInt']['output'];
   /** App id this policy was resolved for. */
   appId: Scalars['BigInt']['output'];
+  /** User ids with a mutual or one-way app_player_blocks entry against the owner in this app when accessMode is PUBLIC_OPT_IN (empty for other modes, where controllers is already pre-filtered). Game servers must refuse these callers before evaluating publicScopes or paused state. */
+  blockedUserIds: Array<Scalars['BigInt']['output']>;
   /** Age-unfiltered candidate controller entries (explicit allowlist plus resolved contacts/group members for this app, excluding owner-blocked users). Do not trust as age-verified; 18+ checks run on sendAgentCommand and authoritative game servers. */
   controllers: Array<ResolvedAgentController>;
   /** Owner-selected default model ID, if any. */
